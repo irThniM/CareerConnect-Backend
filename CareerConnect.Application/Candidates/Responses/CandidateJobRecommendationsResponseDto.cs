@@ -1,3 +1,4 @@
+using CareerConnect.Application.AiMatching.Responses;
 using CareerConnect.Application.Jobs.Responses;
 
 namespace CareerConnect.Application.Candidates.Responses;
@@ -16,4 +17,6 @@ public sealed class CandidateJobRecommendationDto
     public int SimilarityPercentage { get; set; }
     public bool SameArea { get; set; }
     public bool Remote { get; set; }
+    // Reserved for evidence-backed matching. Null until the explanation service is implemented.
+    public MatchExplanationDto? MatchExplanation { get; set; }
 }

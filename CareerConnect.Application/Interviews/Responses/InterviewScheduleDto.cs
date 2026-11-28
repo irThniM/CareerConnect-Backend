@@ -8,4 +8,5 @@ public sealed class InterviewScheduleDto
     public string Status { get; set; } = string.Empty;
     public string? Note { get; set; }
     public string? ResponseNote { get; set; }
+    public DateTimeOffset? RespondedAt { get; set; }
 }

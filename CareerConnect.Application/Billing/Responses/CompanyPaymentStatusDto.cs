@@ -8,4 +8,6 @@ public sealed class CompanyPaymentStatusDto
     public string PackageName { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
+    public string Currency { get; set; } = "VND";
+    public string? ProviderTransactionNo { get; set; }
 }

@@ -22,6 +22,8 @@
 
         public Pgvector.Vector? Embedding { get; set; } // Vector hồ sơ
         public DateTime? EmbeddingUpdatedAt { get; set; } // Lần cập nhật embedding[cite: 1]
+        public Pgvector.Vector? LocalEmbedding { get; set; }
+        public string? LocalEmbeddingVersion { get; set; }
 
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow; // Thời điểm tạo[cite: 1]
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow; // Thời điểm cập nhật[cite: 1]

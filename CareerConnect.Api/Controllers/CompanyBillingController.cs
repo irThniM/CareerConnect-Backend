@@ -3,6 +3,8 @@ using CareerConnect.Application.Billing.Requests;
 using CareerConnect.Application.Billing.Responses;
 using CareerConnect.Application.Billing.Services;
 using CareerConnect.Domain.Enums;
+using CareerConnect.Api.Auth;
+using CareerConnect.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -10,7 +12,7 @@ namespace CareerConnect.Api.Controllers;
 
 [ApiController]
 [Route("api/company/billing")]
-[Authorize]
+[Authorize(Policy = EmployerVerificationPolicy.Name)]
 public sealed class CompanyBillingController : ControllerBase
 {
     private readonly ICompanyBillingService _billingService;
@@ -62,8 +64,13 @@ public sealed class CompanyBillingController : ControllerBase
                 userId,
                 request.PackageId,
                 ipAddress,
-                cancellationToken);
+                cancellationToken,
+                request.ExpectedAmount);
             return Ok(checkout);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(403, new { message = exception.Message });
         }
         catch (InvalidOperationException exception)
         {
@@ -74,6 +81,29 @@ public sealed class CompanyBillingController : ControllerBase
             _logger.LogError(exception, "Unable to create VNPay Sandbox checkout for user {UserId}.", userId);
             return StatusCode(StatusCodes.Status500InternalServerError,
                 new { message = "Chưa tạo được phiên thanh toán. Vui lòng thử lại." });
+        }
+    }
+
+    [HttpGet("payments")]
+    public async Task<IActionResult> GetPaymentHistory([FromQuery] string? status, [FromQuery] int page = 1,
+        CancellationToken cancellationToken = default)
+    {
+        var accessError = ValidateEmployer(out var userId);
+        if (accessError is not null) return accessError;
+        status = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
+        if (page is < 1 or > 10_000 || (status is not null and not ("SUCCESS" or "PENDING" or "FAILED")))
+            return BadRequest(new { message = "Trang hoặc trạng thái giao dịch không hợp lệ." });
+        try
+        {
+            return Ok(await _billingService.GetPaymentHistoryAsync(userId, status, page, cancellationToken));
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(403, new { message = exception.Message });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return NotFound(new { message = exception.Message });
         }
     }
 
@@ -88,6 +118,10 @@ public sealed class CompanyBillingController : ControllerBase
             var payment = await _billingService.GetPaymentStatusAsync(userId, transactionRef, cancellationToken);
             return payment is null ? NotFound(new { message = "Không tìm thấy giao dịch." }) : Ok(payment);
         }
+        catch (UnauthorizedAccessException exception)
+        {
+            return StatusCode(403, new { message = exception.Message });
+        }
         catch (InvalidOperationException exception)
         {
             return NotFound(new { message = exception.Message });
@@ -97,7 +131,7 @@ public sealed class CompanyBillingController : ControllerBase
     // VNPay gọi endpoint này trực tiếp từ máy chủ của họ; không dùng JWT.
     [AllowAnonymous]
     [HttpGet("vnpay/ipn")]
-    public async Task<IActionResult> VnpayIpn(CancellationToken cancellationToken)
+    public async Task<IActionResult> VnpayIpn([FromServices] CandidateAiBilling candidateBilling, CancellationToken cancellationToken)
     {
         var fields = Request.Query
             .Where(pair => pair.Key.StartsWith("vnp_", StringComparison.Ordinal))
@@ -105,6 +139,8 @@ public sealed class CompanyBillingController : ControllerBase
 
         try
         {
+            if (fields.GetValueOrDefault("vnp_TxnRef")?.StartsWith(CandidateAiBilling.ReferencePrefix, StringComparison.Ordinal) == true)
+                return Ok(await candidateBilling.ProcessIpnAsync(fields, cancellationToken));
             return Ok(await _billingService.ProcessSandboxIpnAsync(fields, cancellationToken));
         }
         catch (InvalidOperationException exception)

@@ -11,6 +11,7 @@ namespace CareerConnect.Infrastructure.Persistence
 
         public DbSet<User> Users { get; set; }
         public DbSet<UserSession> UserSessions { get; set; }
+        public DbSet<PasswordResetGrant> PasswordResetGrants => Set<PasswordResetGrant>();
         public DbSet<CandidateProfile> CandidateProfiles { get; set; }
         public DbSet<Resume> Resumes { get; set; }
         public DbSet<CandidateSkill> CandidateSkills { get; set; }
@@ -24,16 +25,97 @@ namespace CareerConnect.Infrastructure.Persistence
         public DbSet<JobProfile> JobProfiles { get; set; }
         public DbSet<JobRequiredSkill> JobRequiredSkills { get; set; }
         public DbSet<JobApplication> JobApplications { get; set; }
+        public DbSet<JobInvitation> JobInvitations { get; set; }
+        public DbSet<JobOffer> JobOffers => Set<JobOffer>();
+        public DbSet<RecruitmentPlan> RecruitmentPlans => Set<RecruitmentPlan>();
+        public DbSet<EmployerSupportTicket> EmployerSupportTickets => Set<EmployerSupportTicket>();
         public DbSet<ApplicationStatusHistory> ApplicationStatusHistories { get; set; }
         public DbSet<InterviewSchedule> InterviewSchedules { get; set; }
         public DbSet<Package> Packages { get; set; }
         public DbSet<CompanySubscription> CompanySubscriptions { get; set; }
         public DbSet<PaymentTransaction> PaymentTransactions { get; set; }
+        public DbSet<CandidateAiWallet> CandidateAiWallets => Set<CandidateAiWallet>();
+        public DbSet<CandidateAiOrder> CandidateAiOrders => Set<CandidateAiOrder>();
+        public DbSet<CandidateAiAnalysis> CandidateAiAnalyses => Set<CandidateAiAnalysis>();
+        public DbSet<Post> Posts => Set<Post>();
+        public DbSet<Comment> Comments => Set<Comment>();
+        public DbSet<PostInteraction> PostInteractions => Set<PostInteraction>();
+        public DbSet<Notification> Notifications => Set<Notification>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.HasPostgresExtension("vector");
             base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<RecruitmentPlan>(entity =>
+            {
+                entity.ToTable("recruitment_plans");
+                entity.HasIndex(plan => new { plan.CompanyId, plan.UpdatedAt });
+                entity.Property(plan => plan.Position).HasMaxLength(150);
+                entity.Property(plan => plan.Level).HasMaxLength(80);
+                entity.Property(plan => plan.Note).HasMaxLength(1000);
+                entity.Property(plan => plan.Status).HasMaxLength(24);
+                entity.Property(plan => plan.BudgetVnd).HasPrecision(15, 0);
+                entity.HasOne(plan => plan.Company).WithMany().OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(plan => plan.Job).WithMany().OnDelete(DeleteBehavior.SetNull);
+            });
+
+            modelBuilder.Entity<EmployerSupportTicket>(entity =>
+            {
+                entity.ToTable("employer_support_tickets");
+                entity.HasIndex(ticket => new { ticket.SubmittedBy, ticket.RequestId }).IsUnique();
+                entity.HasIndex(ticket => new { ticket.CompanyId, ticket.CreatedAt });
+                entity.Property(ticket => ticket.Category).HasMaxLength(24);
+                entity.Property(ticket => ticket.Subject).HasMaxLength(150);
+                entity.Property(ticket => ticket.Description).HasMaxLength(2000);
+                entity.Property(ticket => ticket.Reply).HasMaxLength(2000);
+                entity.HasOne(ticket => ticket.Company).WithMany().OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(ticket => ticket.Submitter).WithMany().HasForeignKey(ticket => ticket.SubmittedBy).OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(ticket => ticket.Responder).WithMany().HasForeignKey(ticket => ticket.RepliedBy).OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<Notification>(entity =>
+            {
+                entity.ToTable("notifications");
+                entity.Property(item => item.Type).HasMaxLength(40);
+                entity.Property(item => item.Title).HasMaxLength(160);
+                entity.Property(item => item.Content).HasMaxLength(2000);
+                entity.Property(item => item.TargetUrl).HasMaxLength(200);
+                entity.HasIndex(item => new { item.UserId, item.Id });
+                entity.HasIndex(item => new { item.UserId, item.IsRead });
+                entity.HasIndex(item => new { item.UserId, item.RequestId }).IsUnique();
+                entity.HasOne(item => item.User).WithMany().HasForeignKey(item => item.UserId);
+            });
+
+            modelBuilder.Entity<Post>(entity =>
+            {
+                entity.ToTable("feed_posts");
+                entity.Property(post => post.Title).HasMaxLength(150);
+                entity.Property(post => post.Content).HasMaxLength(5000);
+                entity.Property(post => post.Status).HasMaxLength(20);
+                entity.Property(post => post.ImageUrlsJson).HasColumnType("jsonb");
+                entity.HasIndex(post => new { post.Status, post.Id });
+                entity.HasIndex(post => post.Tags).HasMethod("gin");
+                entity.HasOne(post => post.Author).WithMany().HasForeignKey(post => post.AuthorUserId);
+            });
+            modelBuilder.Entity<Comment>(entity =>
+            {
+                entity.ToTable("feed_comments");
+                entity.Property(comment => comment.Content).HasMaxLength(1000);
+                entity.Property(comment => comment.Status).HasMaxLength(20);
+                entity.HasIndex(comment => new { comment.PostId, comment.Status, comment.Id });
+                entity.HasOne(comment => comment.Post).WithMany(post => post.Comments).HasForeignKey(comment => comment.PostId);
+                entity.HasOne(comment => comment.User).WithMany().HasForeignKey(comment => comment.UserId);
+            });
+            modelBuilder.Entity<PostInteraction>(entity =>
+            {
+                entity.ToTable("feed_post_interactions");
+                entity.HasKey(item => new { item.PostId, item.UserId, item.Kind });
+                entity.Property(item => item.Kind).HasMaxLength(10);
+                entity.HasIndex(item => new { item.UserId, item.Kind, item.PostId });
+                entity.HasOne(item => item.Post).WithMany(post => post.Interactions).HasForeignKey(item => item.PostId);
+                entity.HasOne<User>().WithMany().HasForeignKey(item => item.UserId);
+            });
 
             // Cấu hình bảng Users
             modelBuilder.Entity<User>(entity =>
@@ -57,6 +139,16 @@ namespace CareerConnect.Infrastructure.Persistence
             });
 
             // Cấu hình bảng CandidateProfile
+            modelBuilder.Entity<PasswordResetGrant>(entity =>
+            {
+                entity.ToTable("password_reset_grants");
+                entity.HasKey(grant => grant.UserId);
+                entity.Property(grant => grant.TokenHash).HasMaxLength(64);
+                entity.HasIndex(grant => grant.TokenHash).IsUnique();
+                entity.HasOne(grant => grant.User).WithOne().HasForeignKey<PasswordResetGrant>(grant => grant.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
             modelBuilder.Entity<CandidateProfile>(entity =>
             {
                 entity.ToTable("candidate_profiles");
@@ -65,6 +157,7 @@ namespace CareerConnect.Infrastructure.Persistence
                 entity.HasIndex(e => e.IsLookingForJob);
                 entity.HasIndex(e => e.RecruiterSearchEnabled);
                 entity.Property(e => e.Embedding).HasColumnType("vector(3072)");
+                entity.Property(e => e.LocalEmbedding).HasColumnType($"vector({CareerConnect.Infrastructure.Ai.LocalTextEmbedding.Dimensions})");
             });
 
             modelBuilder.Entity<Resume>(entity =>
@@ -189,6 +282,7 @@ namespace CareerConnect.Infrastructure.Persistence
 
                 // ÉP KIỂU VECTOR CHO DB
                 entity.Property(x => x.Embedding).HasColumnType("vector(3072)");
+                entity.Property(x => x.LocalEmbedding).HasColumnType($"vector({CareerConnect.Infrastructure.Ai.LocalTextEmbedding.Dimensions})");
             });
 
             // Bảng trung gian JobRequiredSkills[cite: 27]
@@ -215,6 +309,7 @@ namespace CareerConnect.Infrastructure.Persistence
                 entity.Property(application => application.SourceType).HasMaxLength(40).IsRequired();
                 entity.Property(application => application.Status).HasMaxLength(40).IsRequired();
                 entity.Property(application => application.CoverLetter).HasMaxLength(2000);
+                entity.Property(application => application.EmployerLabels).HasColumnType("text[]").HasDefaultValueSql("ARRAY[]::text[]");
                 entity.Property(application => application.ResumeCloudinaryPublicIdSnapshot).HasMaxLength(512).IsRequired();
                 entity.Property(application => application.ResumeFileNameSnapshot).HasMaxLength(255).IsRequired();
                 entity.Property(application => application.ResumeContentTypeSnapshot).HasMaxLength(120).IsRequired();
@@ -234,8 +329,32 @@ namespace CareerConnect.Infrastructure.Persistence
                     .WithMany()
                     .HasForeignKey(application => application.ResumeId)
                     .OnDelete(DeleteBehavior.SetNull);
-                entity.Ignore(application => application.Invitation);
+                entity.HasOne(application => application.Invitation).WithOne()
+                    .HasForeignKey<JobApplication>(application => application.InvitationId)
+                    .OnDelete(DeleteBehavior.SetNull);
                 entity.Ignore(application => application.Conversation);
+            });
+
+            modelBuilder.Entity<JobOffer>(entity =>
+            {
+                entity.ToTable("job_offers");
+                entity.Property(offer => offer.Status).HasMaxLength(24).IsRequired();
+                entity.Property(offer => offer.Terms).HasMaxLength(2000);
+                entity.HasIndex(offer => new { offer.ApplicationId, offer.Id });
+                entity.HasOne(offer => offer.Application).WithMany().OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(offer => offer.SentByUser).WithMany().OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<JobInvitation>(entity =>
+            {
+                entity.ToTable("job_invitations");
+                entity.HasIndex(item => new { item.JobId, item.CandidateProfileId }).IsUnique()
+                    .HasDatabaseName("UX_job_invitations_job_candidate");
+                entity.Property(item => item.Status).HasMaxLength(24).IsRequired();
+                entity.Property(item => item.Message).HasMaxLength(1000);
+                entity.HasOne(item => item.Job).WithMany().OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(item => item.CandidateProfile).WithMany().OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(item => item.InvitedByMember).WithMany().OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity<InterviewSchedule>(entity =>
@@ -281,6 +400,10 @@ namespace CareerConnect.Infrastructure.Persistence
                 entity.Property(package => package.Name).HasMaxLength(120).IsRequired();
                 entity.Property(package => package.Description).HasMaxLength(1000);
                 entity.Property(package => package.Price).HasPrecision(18, 2);
+                entity.Property(package => package.UpgradeDiscountPercent).HasDefaultValue(10);
+                entity.Property(package => package.PromotionName).HasMaxLength(120);
+                entity.Property(package => package.PromotionDiscountPercent).HasDefaultValue(0);
+                entity.Property(package => package.PromotionIsActive).HasDefaultValue(false);
                 entity.HasIndex(package => package.IsActive);
             });
 
@@ -298,6 +421,36 @@ namespace CareerConnect.Infrastructure.Persistence
                     .WithMany()
                     .HasForeignKey(subscription => subscription.PackageId)
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<CandidateAiWallet>(entity =>
+            {
+                entity.ToTable("candidate_ai_wallets", table => table.HasCheckConstraint("ck_candidate_ai_wallet_credits", "\"Credits\" >= 0"));
+                entity.HasKey(wallet => wallet.UserId);
+                entity.HasOne<User>().WithOne().HasForeignKey<CandidateAiWallet>(wallet => wallet.UserId).OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<CandidateAiOrder>(entity =>
+            {
+                entity.ToTable("candidate_ai_orders");
+                entity.HasKey(order => order.Reference);
+                entity.Property(order => order.Reference).HasMaxLength(35);
+                entity.Property(order => order.Status).HasMaxLength(12);
+                entity.Property(order => order.LinesJson).HasColumnType("jsonb");
+                entity.HasIndex(order => new { order.UserId, order.CreatedAt });
+                entity.HasOne<User>().WithMany().HasForeignKey(order => order.UserId).OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<CandidateAiAnalysis>(entity =>
+            {
+                entity.ToTable("candidate_ai_analyses");
+                entity.HasKey(analysis => analysis.Id);
+                entity.Property(analysis => analysis.Fingerprint).HasMaxLength(64);
+                entity.Property(analysis => analysis.ResultJson).HasColumnType("jsonb");
+                entity.HasIndex(analysis => new { analysis.UserId, analysis.JobId, analysis.Fingerprint }).IsUnique();
+                entity.HasIndex(analysis => analysis.UserId).IsUnique().HasFilter("\"ResultJson\" IS NULL");
+                entity.HasOne<User>().WithMany().HasForeignKey(analysis => analysis.UserId).OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne<Job>().WithMany().HasForeignKey(analysis => analysis.JobId).OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<PaymentTransaction>(entity =>

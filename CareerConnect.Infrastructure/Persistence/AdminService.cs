@@ -2,6 +2,7 @@ using CareerConnect.Application.Admin.Responses;
 using CareerConnect.Application.Admin.Services;
 using CareerConnect.Application.Admin.Requests;
 using CareerConnect.Domain.Entities;
+using CareerConnect.Domain.Common;
 using CareerConnect.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,6 +16,30 @@ namespace CareerConnect.Infrastructure.Persistence
         public AdminService(AppDbContext context)
         {
             _context = context;
+        }
+
+        public Task<List<AdminPackagePaymentSummary>> GetPackagePaymentSummaryAsync(DateTimeOffset from, DateTimeOffset until, CancellationToken cancellationToken)
+        {
+            return _context.PaymentTransactions.AsNoTracking()
+                .Where(payment => payment.Currency == "VND" && payment.CreatedAt >= from && payment.CreatedAt < until)
+                .GroupBy(payment => new
+                {
+                    Id = payment.Subscription == null ? (long?)null : payment.Subscription.PackageId,
+                    Name = payment.Subscription == null ? "Chưa xác định gói" : payment.Subscription.Package.Name
+                })
+                .Select(group => new AdminPackagePaymentSummary
+                {
+                    PackageId = group.Key.Id,
+                    PackageName = group.Key.Name,
+                    Total = group.Count(),
+                    Successful = group.Count(payment => payment.Status == "SUCCESS"),
+                    Pending = group.Count(payment => payment.Status == "PENDING"),
+                    Failed = group.Count(payment => payment.Status == "FAILED"),
+                    SuccessfulAmount = group.Sum(payment => payment.Status == "SUCCESS" ? payment.Amount : 0m)
+                })
+                .OrderByDescending(row => row.SuccessfulAmount)
+                .ThenBy(row => row.PackageName)
+                .ToListAsync(cancellationToken);
         }
 
         public async Task<List<AdminPackageDto>> GetAllPackagesAsync()
@@ -38,6 +63,12 @@ namespace CareerConnect.Infrastructure.Persistence
                 DurationDays = request.DurationDays,
                 MemberLimit = request.MemberLimit,
                 JobPostLimit = request.JobPostLimit,
+                UpgradeDiscountPercent = request.UpgradeDiscountPercent,
+                PromotionName = CleanPromotionName(request.PromotionName),
+                PromotionDiscountPercent = request.PromotionDiscountPercent,
+                PromotionStartsAt = request.PromotionDiscountPercent > 0 ? request.PromotionStartsAt : null,
+                PromotionEndsAt = request.PromotionDiscountPercent > 0 ? request.PromotionEndsAt : null,
+                PromotionIsActive = request.PromotionIsActive && request.PromotionDiscountPercent > 0,
                 IsActive = request.IsActive,
                 CreatedAt = DateTimeOffset.UtcNow
             };
@@ -68,6 +99,12 @@ namespace CareerConnect.Infrastructure.Persistence
             package.DurationDays = request.DurationDays;
             package.MemberLimit = request.MemberLimit;
             package.JobPostLimit = request.JobPostLimit;
+            package.UpgradeDiscountPercent = request.UpgradeDiscountPercent;
+            package.PromotionName = CleanPromotionName(request.PromotionName);
+            package.PromotionDiscountPercent = request.PromotionDiscountPercent;
+            package.PromotionStartsAt = request.PromotionDiscountPercent > 0 ? request.PromotionStartsAt : null;
+            package.PromotionEndsAt = request.PromotionDiscountPercent > 0 ? request.PromotionEndsAt : null;
+            package.PromotionIsActive = request.PromotionIsActive && request.PromotionDiscountPercent > 0;
             package.IsActive = request.IsActive;
             await _context.SaveChangesAsync();
             return ToAdminPackageDto(package);
@@ -114,10 +151,27 @@ namespace CareerConnect.Infrastructure.Persistence
                 throw new ArgumentException("Thời hạn gói phải từ 1 đến 3.650 ngày.");
             if (request.MemberLimit is <= 0 || request.JobPostLimit is <= 0)
                 throw new ArgumentException("Giới hạn thành viên và lượt đăng phải lớn hơn 0 hoặc để trống nếu không giới hạn.");
+            if (request.UpgradeDiscountPercent is < 0 or > 90)
+                throw new ArgumentException("Mức giảm khi nâng cấp phải từ 0% đến 90%.");
+            if (request.PromotionDiscountPercent is < 0 or > 90)
+                throw new ArgumentException("Mức giảm theo sự kiện phải từ 0% đến 90%.");
+            if (request.PromotionIsActive && request.PromotionDiscountPercent <= 0)
+                throw new ArgumentException("Nhập phần trăm giảm sự kiện trước khi bật chương trình.");
+            if (request.PromotionDiscountPercent > 0)
+            {
+                if (string.IsNullOrWhiteSpace(request.PromotionName) || request.PromotionName.Trim().Length > 120)
+                    throw new ArgumentException("Tên chương trình giảm giá là bắt buộc và tối đa 120 ký tự.");
+                if (!request.PromotionStartsAt.HasValue || !request.PromotionEndsAt.HasValue
+                    || request.PromotionEndsAt <= request.PromotionStartsAt)
+                    throw new ArgumentException("Chương trình cần có thời gian bắt đầu và kết thúc hợp lệ.");
+            }
         }
 
         private static string? CleanDescription(string? description) =>
             string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+
+        private static string? CleanPromotionName(string? promotionName) =>
+            string.IsNullOrWhiteSpace(promotionName) ? null : promotionName.Trim();
 
         private static AdminPackageDto ToAdminPackageDto(Package package) => new()
         {
@@ -128,6 +182,12 @@ namespace CareerConnect.Infrastructure.Persistence
             DurationDays = package.DurationDays,
             MemberLimit = package.MemberLimit,
             JobPostLimit = package.JobPostLimit,
+            UpgradeDiscountPercent = package.UpgradeDiscountPercent,
+            PromotionName = package.PromotionName,
+            PromotionDiscountPercent = package.PromotionDiscountPercent,
+            PromotionStartsAt = package.PromotionStartsAt,
+            PromotionEndsAt = package.PromotionEndsAt,
+            PromotionIsActive = package.PromotionIsActive,
             IsActive = package.IsActive,
             CreatedAt = package.CreatedAt
         };
@@ -146,8 +206,10 @@ namespace CareerConnect.Infrastructure.Persistence
                 .CountAsync(c => c.Status == "PENDING");
 
             // Chỉ tính các tin đang mở và thuộc doanh nghiệp đã xác minh.
+            var publicationNow = DateTime.UtcNow;
             var openJobs = await _context.Jobs
-                .CountAsync(job => job.Status == "OPEN" && job.Company.Status == "ACTIVE");
+                .CountAsync(job => job.Status == "OPEN" && job.Company.Status == "ACTIVE"
+                    && (job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) > publicationNow);
 
             return new DashboardStatsDto
             {
@@ -156,6 +218,15 @@ namespace CareerConnect.Infrastructure.Persistence
                 PendingCompanies = pendingCompanies,
                 OpenJobs = openJobs
             };
+        }
+
+        public async Task<List<AdminJobActivityDto>> GetJobActivityAsync()
+        {
+            return await _context.Jobs
+                .AsNoTracking()
+                .OrderBy(job => job.CreatedAt)
+                .Select(job => new AdminJobActivityDto { CreatedAt = job.CreatedAt })
+                .ToListAsync();
         }
 
         // hàm 
@@ -174,6 +245,11 @@ namespace CareerConnect.Infrastructure.Persistence
                 Id = u.Id,
                 Email = u.Email,
                 AccountType = u.AccountType.ToString(),
+                CompanyMemberRole = u.CompanyMembers
+                    .OrderByDescending(member => member.MemberRole == "OWNER")
+                    .ThenBy(member => member.CreatedAt)
+                    .Select(member => member.MemberRole)
+                    .FirstOrDefault(),
                 Status = u.Status.ToString(),
                 CreatedAt = u.CreatedAt,
                 FullName = GetFullNameFromUser(u)
@@ -192,7 +268,10 @@ namespace CareerConnect.Infrastructure.Persistence
                 return user.AdminProfile.FullName;
 
             if (user.AccountType == AccountType.Employer && user.CompanyMembers.Any())
-                return user.CompanyMembers.First().FullName;
+                return user.CompanyMembers
+                    .OrderByDescending(member => member.MemberRole == "OWNER")
+                    .ThenBy(member => member.CreatedAt)
+                    .First().FullName;
 
             return "Chưa cập nhật";
         }

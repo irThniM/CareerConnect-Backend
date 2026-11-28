@@ -6,6 +6,8 @@ namespace CareerConnect.Application.Admin.Services
     public interface IAdminService
     {
         Task<DashboardStatsDto> GetDashboardStatsAsync();
+        Task<List<AdminJobActivityDto>> GetJobActivityAsync();
+        Task<List<AdminPackagePaymentSummary>> GetPackagePaymentSummaryAsync(DateTimeOffset from, DateTimeOffset until, CancellationToken cancellationToken);
         Task<List<UserManagementDto>> GetAllUsersAsync();
         Task<List<CompanyManagementDto>> GetAllCompaniesAsync();
         Task<AdminProfileDto?> GetAdminProfileAsync(Guid userId);

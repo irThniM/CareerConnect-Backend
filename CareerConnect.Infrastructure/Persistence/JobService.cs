@@ -1,5 +1,6 @@
-﻿using CareerConnect.Domain.Entities;
+using CareerConnect.Domain.Entities;
 using CareerConnect.Application.Employer.Exceptions;
+using CareerConnect.Domain.Common;
 using Microsoft.EntityFrameworkCore;
 using CareerConnect.Application.Employer.Requests;
 using CareerConnect.Application.Employer.Responses;
@@ -15,12 +16,12 @@ namespace CareerConnect.Infrastructure.Persistence
     public class JobService : IJobService
     {
         private readonly AppDbContext _context;
-        private readonly IGeminiService _geminiService;
+        private readonly ITextEmbedding _textEmbedding;
 
-        public JobService(AppDbContext context, IGeminiService geminiService)
+        public JobService(AppDbContext context, ITextEmbedding textEmbedding)
         {
             _context = context;
-            _geminiService = geminiService;
+            _textEmbedding = textEmbedding;
         }
 
         public async Task<string> CreateJobAsync(Guid userId, CreateJobRequestDto request)
@@ -40,40 +41,20 @@ namespace CareerConnect.Infrastructure.Persistence
 
             var member = await _context.CompanyMembers
                 .Include(m => m.CompanyProfile)
-                .FirstOrDefaultAsync(m => m.UserId == userId);
+                .ForEmployerProfile(userId)
+                .FirstOrDefaultAsync();
 
             if (member == null) throw new JobPostingNotAllowedException("Tài khoản này chưa được liên kết với doanh nghiệp.");
             if (member.CompanyProfile.Status != "ACTIVE") throw new JobPostingNotAllowedException("Công ty cần xác minh KYB trước khi đăng tin.");
             if (member.Status != "ACTIVE") throw new JobPostingNotAllowedException("Tài khoản thành viên doanh nghiệp chưa được kích hoạt.");
 
+            var skillIds = await ValidateRequiredSkillsAsync(request.RequiredSkillIds);
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 var now = DateTime.UtcNow;
-                var paidQuotaReserved = await ReserveActiveSubscriptionQuotaAsync(member.CompanyId, now);
-                var quotaReserved = paidQuotaReserved
-                    ? 1
-                    : await _context.CompanyProfiles
-                        .Where(company => company.Id == member.CompanyId
-                            && company.Status == "ACTIVE"
-                            && company.JobPostCreditsRemaining > 0)
-                        .ExecuteUpdateAsync(setters => setters
-                            .SetProperty(company => company.JobPostCreditsRemaining, company => company.JobPostCreditsRemaining - 1)
-                            .SetProperty(company => company.UpdatedAt, now));
-
-                if (quotaReserved == 0)
-                {
-                    var isCompanyActive = await _context.CompanyProfiles
-                        .AsNoTracking()
-                        .AnyAsync(company => company.Id == member.CompanyId && company.Status == "ACTIVE");
-
-                    if (!isCompanyActive)
-                    {
-                        throw new JobPostingNotAllowedException("Công ty cần xác minh KYB trước khi đăng tin.");
-                    }
-
-                    throw new JobPostCreditsExhaustedException("Công ty đã hết lượt đăng tin hiện có.");
-                }
+                await ReservePublicationQuotaAsync(member.CompanyId, now, CancellationToken.None);
 
                 var newJob = new Job
                 {
@@ -84,7 +65,7 @@ namespace CareerConnect.Infrastructure.Persistence
                     Position = request.Position,
                     // Chỉ thành viên của công ty ACTIVE mới tạo được tin, vì vậy tin được mở tuyển ngay.
                     Status = "OPEN",
-                    ApplicationDeadline = request.ApplicationDeadline,
+                    ApplicationDeadline = now.AddDays(JobPublicationPolicy.PublicationDays),
                     CreatedAt = now,
                     UpdatedAt = now
                 };
@@ -110,9 +91,9 @@ namespace CareerConnect.Infrastructure.Persistence
                 _context.JobProfiles.Add(newProfile);
                 await _context.SaveChangesAsync();
 
-                if (request.RequiredSkillIds != null && request.RequiredSkillIds.Any())
+                if (skillIds.Count > 0)
                 {
-                    var skills = request.RequiredSkillIds.Select(skillId => new JobRequiredSkill
+                    var skills = skillIds.Select(skillId => new JobRequiredSkill
                     {
                         JobProfileId = newProfile.Id,
                         SkillId = skillId
@@ -121,27 +102,17 @@ namespace CareerConnect.Infrastructure.Persistence
                     await _context.SaveChangesAsync();
                 }
 
-                // ==========================================
-                // PHẦN MỚI THÊM: GỌI AI NHÚNG VECTOR
-                // ==========================================
-
                 var textToEmbed = await BuildJobEmbeddingInputAsync(request);
-
                 newProfile.NormalizedText = textToEmbed;
-
-                // 2. Bắn sang Gemini
-                var vectorArray = await _geminiService.GetEmbeddingAsync(textToEmbed);
-
-                // 3. Đổ dữ liệu vector vào Entity
-                newProfile.Embedding = new Vector(vectorArray);
-                newProfile.EmbeddingUpdatedAt = DateTime.UtcNow;
+                newProfile.LocalEmbedding = LocalTextEmbedding.ToVector(await _textEmbedding.GetEmbeddingAsync(textToEmbed));
+                newProfile.LocalEmbeddingVersion = _textEmbedding.Version;
 
                 _context.JobProfiles.Update(newProfile);
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();
 
-                return "Đăng tin thành công! AI đã tạo xong Vector.";
+                return "Đăng tin thành công!";
             }
             catch (JobPostCreditsExhaustedException)
             {
@@ -180,7 +151,8 @@ namespace CareerConnect.Infrastructure.Persistence
                 Title = job.Title,
                 Position = job.Position,
                 CategoryId = job.CategoryId,
-                ApplicationDeadline = job.ApplicationDeadline,
+                ApplicationDeadline = JobPublicationPolicy.ExpiresAt(job),
+                PublicationStatus = JobPublicationPolicy.EffectiveStatus(job, DateTime.UtcNow),
                 EmploymentType = profile.EmploymentType,
                 WorkMode = profile.WorkMode,
                 Quantity = profile.Quantity,
@@ -203,104 +175,99 @@ namespace CareerConnect.Infrastructure.Persistence
             CreateJobRequestDto request,
             CancellationToken cancellationToken = default)
         {
-            if (!request.CategoryId.HasValue || !await _context.JobCategories.AnyAsync(
-                    category => category.Id == request.CategoryId.Value && category.IsActive,
-                    cancellationToken))
-            {
-                throw new InvalidJobCategoryException("Vui lòng chọn một danh mục tuyển dụng đang hoạt động.");
-            }
-
-            var job = await _context.Jobs
-                .Include(item => item.JobProfile)
-                    .ThenInclude(profile => profile.RequiredSkills)
-                .FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
+            var job = await LoadEmployerJobAsync(jobId, cancellationToken);
             if (job is null) return false;
             await EnsureEmployerOwnsJobAsync(userId, job.CompanyId, cancellationToken);
-
-            var skillIds = (request.RequiredSkillIds ?? new List<long>()).Distinct().ToList();
-            if (skillIds.Count > 0)
-            {
-                var validSkillIds = await _context.Skills
-                    .Where(skill => skill.IsActive && skillIds.Contains(skill.Id))
-                    .Select(skill => skill.Id)
-                    .ToListAsync(cancellationToken);
-                if (validSkillIds.Count != skillIds.Count)
-                {
-                    throw new InvalidJobSkillException("Một hoặc nhiều kỹ năng đã chọn không còn khả dụng.");
-                }
-            }
-
-            var existingProfile = job.JobProfile;
-            var existingEmbeddingInput = await BuildJobEmbeddingInputAsync(new CreateJobRequestDto
-            {
-                Title = job.Title,
-                Position = job.Position,
-                CategoryId = job.CategoryId,
-                ApplicationDeadline = job.ApplicationDeadline,
-                EmploymentType = existingProfile.EmploymentType,
-                WorkMode = existingProfile.WorkMode,
-                Quantity = existingProfile.Quantity,
-                SalaryMin = existingProfile.SalaryMin,
-                SalaryMax = existingProfile.SalaryMax,
-                IsSalaryNegotiable = existingProfile.IsSalaryNegotiable,
-                ExperienceRequired = existingProfile.ExperienceRequired,
-                EducationRequired = existingProfile.EducationRequired,
-                Location = existingProfile.Location,
-                JobDescription = existingProfile.JobDescription,
-                JobRequirements = existingProfile.JobRequirements,
-                JobBenefits = existingProfile.JobBenefits,
-                RequiredSkillIds = existingProfile.RequiredSkills.Select(skill => skill.SkillId).ToList()
-            });
-            var updatedEmbeddingInput = await BuildJobEmbeddingInputAsync(request);
+            await ValidateCategoryAsync(request, cancellationToken);
+            var skillIds = await ValidateRequiredSkillsAsync(request.RequiredSkillIds, cancellationToken);
 
             await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
             try
             {
-                var profile = job.JobProfile;
-                job.Title = request.Title.Trim();
-                job.Position = request.Position.Trim();
-                job.CategoryId = request.CategoryId;
-                job.ApplicationDeadline = request.ApplicationDeadline;
-                job.UpdatedAt = DateTime.UtcNow;
-
-                profile.EmploymentType = request.EmploymentType;
-                profile.WorkMode = request.WorkMode;
-                profile.Quantity = request.Quantity;
-                profile.SalaryMin = request.SalaryMin;
-                profile.SalaryMax = request.SalaryMax;
-                profile.IsSalaryNegotiable = request.IsSalaryNegotiable;
-                profile.ExperienceRequired = request.ExperienceRequired;
-                profile.EducationRequired = request.EducationRequired;
-                profile.Location = request.Location?.Trim();
-                profile.JobDescription = request.JobDescription.Trim();
-                profile.JobRequirements = request.JobRequirements.Trim();
-                profile.JobBenefits = request.JobBenefits?.Trim();
-
-                _context.JobRequiredSkills.RemoveRange(profile.RequiredSkills);
-                profile.RequiredSkills.Clear();
-                foreach (var skillId in skillIds)
-                {
-                    profile.RequiredSkills.Add(new JobRequiredSkill { SkillId = skillId });
-                }
-
-                if (profile.Embedding is null || !string.Equals(existingEmbeddingInput, updatedEmbeddingInput, StringComparison.Ordinal))
-                {
-                    var vector = await _geminiService.GetEmbeddingAsync(updatedEmbeddingInput, cancellationToken);
-                    profile.Embedding = new Vector(vector);
-                    profile.EmbeddingUpdatedAt = DateTime.UtcNow;
-                }
-                profile.NormalizedText = updatedEmbeddingInput;
-                job.UpdatedAt = DateTime.UtcNow;
-
+                // Editing content never renews a publication or changes its status/deadline.
+                await ApplyJobContentAsync(job, request, skillIds, cancellationToken);
                 await _context.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return true;
             }
             catch
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
+                _context.ChangeTracker.Clear();
                 throw;
             }
+        }
+
+        public async Task<bool> RepostJobAsync(
+            Guid userId,
+            long jobId,
+            CreateJobRequestDto request,
+            CancellationToken cancellationToken = default)
+        {
+            var job = await LoadEmployerJobAsync(jobId, cancellationToken);
+            if (job is null) return false;
+            await EnsureEmployerCanPublishAsync(userId, job.CompanyId, cancellationToken);
+            await ValidateCategoryAsync(request, cancellationToken);
+            var skillIds = await ValidateRequiredSkillsAsync(request.RequiredSkillIds, cancellationToken);
+            var now = DateTime.UtcNow;
+            var deadline = now.AddDays(JobPublicationPolicy.PublicationDays);
+
+            await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                // This guarded UPDATE also locks the existing job until commit. A concurrent
+                // repost rechecks this predicate after the first commits and cannot spend twice.
+                var claimed = await _context.Jobs
+                    .Where(item => item.Id == jobId && item.CompanyId == job.CompanyId
+                        && item.Company.Status == "ACTIVE"
+                        && _context.CompanyMembers.Any(member => member.UserId == userId
+                            && member.CompanyId == item.CompanyId && member.Status == "ACTIVE")
+                        && (item.Status == "CLOSED" || item.Status == "EXPIRED"
+                            || (item.Status == "OPEN"
+                                && (item.ApplicationDeadline ?? item.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) <= now)))
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.Status, "OPEN")
+                        .SetProperty(item => item.ApplicationDeadline, deadline)
+                        .SetProperty(item => item.UpdatedAt, now), cancellationToken);
+                if (claimed == 0)
+                {
+                    await EnsureEmployerCanPublishAsync(userId, job.CompanyId, cancellationToken);
+                    throw new JobPublicationConflictException("Chỉ có thể đăng lại tin đã hết hạn hoặc đã đóng.");
+                }
+
+                await ReservePublicationQuotaAsync(job.CompanyId, now, cancellationToken);
+                job.Status = "OPEN";
+                job.ApplicationDeadline = deadline;
+                await ApplyJobContentAsync(job, request, skillIds, cancellationToken);
+                await _context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return true;
+            }
+            catch
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                _context.ChangeTracker.Clear();
+                throw;
+            }
+        }
+
+        public async Task<bool> CloseJobAsync(
+            Guid userId,
+            long jobId,
+            CancellationToken cancellationToken = default)
+        {
+            var companyId = await _context.Jobs.AsNoTracking()
+                .Where(item => item.Id == jobId)
+                .Select(item => (long?)item.CompanyId)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (!companyId.HasValue) return false;
+            await EnsureEmployerOwnsJobAsync(userId, companyId.Value, cancellationToken);
+
+            await _context.Jobs.Where(item => item.Id == jobId && item.Status != "CLOSED")
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.Status, "CLOSED")
+                    .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), cancellationToken);
+            return true;
         }
 
         public async Task<bool> ExtendJobDeadlineAsync(
@@ -309,26 +276,94 @@ namespace CareerConnect.Infrastructure.Persistence
             DateTime applicationDeadline,
             CancellationToken cancellationToken = default)
         {
-            var job = await _context.Jobs.FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
+            var job = await _context.Jobs.AsNoTracking().FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
             if (job is null) return false;
             await EnsureEmployerOwnsJobAsync(userId, job.CompanyId, cancellationToken);
+            throw new JobPublicationConflictException("Tin tuyển dụng có thời hạn 30 ngày. Vui lòng dùng Đăng lại sau khi tin hết hạn hoặc đã đóng.");
+        }
 
-            if (job.Status != "OPEN")
+        private Task<Job?> LoadEmployerJobAsync(long jobId, CancellationToken cancellationToken) =>
+            _context.Jobs.Include(item => item.JobProfile)
+                .ThenInclude(profile => profile.RequiredSkills)
+                .FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
+
+        private async Task ValidateCategoryAsync(CreateJobRequestDto request, CancellationToken cancellationToken)
+        {
+            if (!request.CategoryId.HasValue || !await _context.JobCategories.AnyAsync(
+                    category => category.Id == request.CategoryId.Value && category.IsActive, cancellationToken))
+                throw new InvalidJobCategoryException("Vui lòng chọn một danh mục tuyển dụng đang hoạt động.");
+        }
+
+        private async Task EnsureEmployerCanPublishAsync(Guid userId, long companyId, CancellationToken cancellationToken)
+        {
+            await EnsureEmployerOwnsJobAsync(userId, companyId, cancellationToken);
+            if (!await _context.CompanyProfiles.AnyAsync(company => company.Id == companyId && company.Status == "ACTIVE", cancellationToken))
+                throw new JobPostingNotAllowedException("Công ty cần xác minh KYB trước khi đăng tin.");
+        }
+
+        private async Task ReservePublicationQuotaAsync(long companyId, DateTime now, CancellationToken cancellationToken)
+        {
+            if (await ReserveActiveSubscriptionQuotaAsync(companyId, now, cancellationToken)) return;
+            var reserved = await _context.CompanyProfiles
+                .Where(company => company.Id == companyId && company.Status == "ACTIVE" && company.JobPostCreditsRemaining > 0)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(company => company.JobPostCreditsRemaining, company => company.JobPostCreditsRemaining - 1)
+                    .SetProperty(company => company.UpdatedAt, now), cancellationToken);
+            if (reserved > 0) return;
+            if (!await _context.CompanyProfiles.AsNoTracking()
+                    .AnyAsync(company => company.Id == companyId && company.Status == "ACTIVE", cancellationToken))
+                throw new JobPostingNotAllowedException("Công ty cần xác minh KYB trước khi đăng tin.");
+            throw new JobPostCreditsExhaustedException("Công ty đã hết lượt đăng tin hiện có.");
+        }
+
+        private async Task ApplyJobContentAsync(Job job, CreateJobRequestDto request, List<long> skillIds, CancellationToken cancellationToken)
+        {
+            var profile = job.JobProfile;
+            var updatedEmbeddingInput = await BuildJobEmbeddingInputAsync(request);
+            // Only regenerate the embedding when its source content changes.
+            if (profile.LocalEmbeddingVersion != _textEmbedding.Version || !string.Equals(profile.NormalizedText, updatedEmbeddingInput, StringComparison.Ordinal))
             {
-                throw new ArgumentException("Chỉ có thể gia hạn tin đang tuyển.");
+                var vector = await _textEmbedding.GetEmbeddingAsync(updatedEmbeddingInput, cancellationToken);
+                profile.LocalEmbedding = LocalTextEmbedding.ToVector(vector);
+                profile.LocalEmbeddingVersion = _textEmbedding.Version;
             }
-
-            var newDeadline = DateTime.SpecifyKind(applicationDeadline.Date, DateTimeKind.Utc);
-            var today = DateTime.UtcNow.Date;
-            if (newDeadline <= today || (job.ApplicationDeadline.HasValue && newDeadline <= job.ApplicationDeadline.Value.Date))
-            {
-                throw new ArgumentException("Hạn mới phải sau ngày hôm nay và sau hạn hiện tại.");
-            }
-
-            job.ApplicationDeadline = newDeadline;
+            profile.NormalizedText = updatedEmbeddingInput;
+            job.Title = request.Title.Trim();
+            job.Position = request.Position.Trim();
+            job.CategoryId = request.CategoryId;
             job.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync(cancellationToken);
-            return true;
+            profile.EmploymentType = request.EmploymentType;
+            profile.WorkMode = request.WorkMode;
+            profile.Quantity = request.Quantity;
+            profile.SalaryMin = request.SalaryMin;
+            profile.SalaryMax = request.SalaryMax;
+            profile.IsSalaryNegotiable = request.IsSalaryNegotiable;
+            profile.ExperienceRequired = request.ExperienceRequired;
+            profile.EducationRequired = request.EducationRequired;
+            profile.Location = request.Location?.Trim();
+            profile.JobDescription = request.JobDescription.Trim();
+            profile.JobRequirements = request.JobRequirements.Trim();
+            profile.JobBenefits = request.JobBenefits?.Trim();
+            _context.JobRequiredSkills.RemoveRange(profile.RequiredSkills);
+            profile.RequiredSkills.Clear();
+            foreach (var skillId in skillIds)
+                profile.RequiredSkills.Add(new JobRequiredSkill { SkillId = skillId });
+        }
+
+        private async Task<List<long>> ValidateRequiredSkillsAsync(
+            IEnumerable<long>? requiredSkillIds,
+            CancellationToken cancellationToken = default)
+        {
+            var skillIds = (requiredSkillIds ?? Enumerable.Empty<long>()).Distinct().ToList();
+            if (skillIds.Any(id => id <= 0))
+                throw new InvalidJobSkillException("Kỹ năng đã chọn không hợp lệ.");
+            if (skillIds.Count == 0) return skillIds;
+
+            var activeCount = await _context.Skills.CountAsync(
+                skill => skill.IsActive && skillIds.Contains(skill.Id), cancellationToken);
+            if (activeCount != skillIds.Count)
+                throw new InvalidJobSkillException("Một hoặc nhiều kỹ năng đã chọn không còn khả dụng.");
+            return skillIds;
         }
 
         private async Task<string> BuildJobEmbeddingInputAsync(CreateJobRequestDto request)
@@ -342,14 +377,8 @@ namespace CareerConnect.Infrastructure.Persistence
                     .Select(skill => skill.Name)
                     .ToListAsync();
 
-            return $"Tin tuyển dụng: {request.Title}. Vị trí: {request.Position}. " +
-                   $"Địa điểm làm việc: {request.Location}. " +
-                   $"Hình thức: {request.EmploymentType}, {request.WorkMode}. " +
-                   $"Yêu cầu kinh nghiệm: {request.ExperienceRequired}. " +
-                   $"Mô tả chi tiết: {request.JobDescription} " +
-                   $"Yêu cầu ứng viên: {request.JobRequirements}. " +
-                   $"Kỹ năng yêu cầu: {string.Join(", ", skillNames)}. " +
-                   $"Quyền lợi: {request.JobBenefits}";
+            return EmbeddingSourceText.Job(request.Title, request.Position, skillNames,
+                request.JobRequirements, request.JobDescription, request.ExperienceRequired);
         }
 
         private async Task EnsureEmployerOwnsJobAsync(
@@ -372,19 +401,37 @@ namespace CareerConnect.Infrastructure.Persistence
         {
             var company = await _context.CompanyMembers
                 .AsNoTracking()
-                .Where(member => member.UserId == userId)
+                .ForEmployerProfile(userId)
                 .Select(member => new
                 {
                     member.CompanyId,
+                    MemberAvatarUrl = member.AvatarUrl,
+                    member.MemberRole,
                     member.CompanyProfile.CompanyName,
+                    CompanyLogoUrl = member.CompanyProfile.LogoUrl,
                     member.CompanyProfile.Status,
+                    MemberStatus = member.Status,
+                    member.CompanyProfile.LicensePdfUrl,
                     member.CompanyProfile.JobPostCreditsRemaining
                 })
                 .FirstOrDefaultAsync();
 
             if (company is null) return null;
 
-            var now = DateTimeOffset.UtcNow;
+            var dashboard = new EmployerDashboardDto
+            {
+                CompanyName = company.CompanyName,
+                CompanyLogoUrl = company.CompanyLogoUrl,
+                MemberAvatarUrl = company.MemberAvatarUrl,
+                MemberRole = company.MemberRole,
+                CompanyStatus = company.Status,
+                CompanyVerified = company.Status == "ACTIVE" && company.MemberStatus == "ACTIVE"
+                    && !string.IsNullOrWhiteSpace(company.LicensePdfUrl)
+            };
+            if (!dashboard.CompanyVerified) return dashboard;
+
+            var utcNow = DateTime.UtcNow;
+            var now = new DateTimeOffset(utcNow);
             var activePaidQuotas = await _context.CompanySubscriptions
                 .AsNoTracking()
                 .Where(subscription => subscription.CompanyId == company.CompanyId
@@ -402,8 +449,12 @@ namespace CareerConnect.Infrastructure.Persistence
                 .Select(group => new
                 {
                     TotalJobs = group.Count(),
-                    OpenJobs = group.Count(job => job.Status == "OPEN"),
-                    PendingJobs = group.Count(job => job.Status == "PENDING_REVIEW")
+                    OpenJobs = group.Count(job => job.Status == "OPEN"
+                        && (job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) > utcNow),
+                    PendingJobs = group.Count(job => job.Status == "PENDING_REVIEW"),
+                    ExpiredJobs = group.Count(job => job.Status == "EXPIRED" || (job.Status == "OPEN"
+                        && (job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) <= utcNow)),
+                    ClosedJobs = group.Count(job => job.Status == "CLOSED")
                 })
                 .FirstOrDefaultAsync();
 
@@ -415,27 +466,27 @@ namespace CareerConnect.Infrastructure.Persistence
                     Id = job.Id,
                     Title = job.Title,
                     Position = job.Position,
-                    Status = job.Status,
+                    Status = job.Status == "OPEN"
+                        && (job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) <= utcNow
+                            ? "EXPIRED" : job.Status,
                     CreatedAt = job.CreatedAt,
-                    ApplicationDeadline = job.ApplicationDeadline,
+                    ApplicationDeadline = job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays),
                     ApplicationCount = job.ApplicationCount
                 })
                 .ToListAsync();
 
-            return new EmployerDashboardDto
-            {
-                CompanyName = company.CompanyName,
-                CompanyStatus = company.Status,
-                JobPostCreditsRemaining = company.JobPostCreditsRemaining + availablePaidPosts,
-                HasUnlimitedJobPosts = hasUnlimitedJobPosts,
-                TotalJobs = summary?.TotalJobs ?? 0,
-                OpenJobs = summary?.OpenJobs ?? 0,
-                PendingJobs = summary?.PendingJobs ?? 0,
-                RecentJobs = recentJobs
-            };
+            dashboard.JobPostCreditsRemaining = company.JobPostCreditsRemaining + availablePaidPosts;
+            dashboard.HasUnlimitedJobPosts = hasUnlimitedJobPosts;
+            dashboard.TotalJobs = summary?.TotalJobs ?? 0;
+            dashboard.OpenJobs = summary?.OpenJobs ?? 0;
+            dashboard.PendingJobs = summary?.PendingJobs ?? 0;
+            dashboard.ExpiredJobs = summary?.ExpiredJobs ?? 0;
+            dashboard.ClosedJobs = summary?.ClosedJobs ?? 0;
+            dashboard.RecentJobs = recentJobs;
+            return dashboard;
         }
 
-        private async Task<bool> ReserveActiveSubscriptionQuotaAsync(long companyId, DateTimeOffset now)
+        private async Task<bool> ReserveActiveSubscriptionQuotaAsync(long companyId, DateTimeOffset now, CancellationToken cancellationToken = default)
         {
             var availableSubscriptions = await _context.CompanySubscriptions
                 .Where(subscription => subscription.CompanyId == companyId
@@ -445,7 +496,7 @@ namespace CareerConnect.Infrastructure.Persistence
                     && (subscription.RemainingJobPosts == null || subscription.RemainingJobPosts > 0))
                 .OrderBy(subscription => subscription.EndAt)
                 .Select(subscription => new { subscription.Id, subscription.RemainingJobPosts })
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             foreach (var subscription in availableSubscriptions)
             {
@@ -459,7 +510,7 @@ namespace CareerConnect.Infrastructure.Persistence
                         && item.RemainingJobPosts > 0)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(item => item.RemainingJobPosts, item => item.RemainingJobPosts - 1)
-                        .SetProperty(item => item.UpdatedAt, now));
+                        .SetProperty(item => item.UpdatedAt, now), cancellationToken);
                 if (reserved > 0) return true;
             }
 
@@ -481,11 +532,148 @@ namespace CareerConnect.Infrastructure.Persistence
                 .ToListAsync();
         }
 
-        public async Task<JobSearchResponseDto> SearchPublicJobsAsync(JobSearchRequestDto request)
+        public async Task<JobSearchResponseDto> SearchPublicJobsAsync(JobSearchRequestDto request, CancellationToken cancellationToken = default)
         {
             var page = Math.Max(1, request.Page);
             var pageSize = Math.Clamp(request.PageSize, 1, 50);
-            var query = PublicJobsQuery();
+            var query = ApplySearchFilters(PublicJobsQuery(), request);
+
+            var totalCount = await query.CountAsync(cancellationToken);
+            var offset = (long)(page - 1) * pageSize;
+            if (offset > 0 && offset >= totalCount)
+                return new JobSearchResponseDto { Page = page, PageSize = pageSize, TotalCount = totalCount };
+            var items = await query
+                .OrderByDescending(job => job.CreatedAt)
+                .ThenByDescending(job => job.Id)
+                .Skip((int)offset)
+                .Take(pageSize)
+                .Select(job => new JobListItemDto
+                {
+                    Id = job.Id,
+                    Title = job.Title,
+                    Position = job.Position,
+                    CompanyName = job.Company.CompanyName,
+                    Industry = job.Company.Industry,
+                    CategoryName = job.Category == null ? null : job.Category.Name,
+                    Location = job.JobProfile.Location,
+                    SalaryMin = job.JobProfile.SalaryMin,
+                    SalaryMax = job.JobProfile.SalaryMax,
+                    IsSalaryNegotiable = job.JobProfile.IsSalaryNegotiable,
+                    EmploymentType = job.JobProfile.EmploymentType,
+                    WorkMode = job.JobProfile.WorkMode,
+                    ExperienceRequired = job.JobProfile.ExperienceRequired,
+                    Quantity = job.JobProfile.Quantity,
+                    ApplicationDeadline = job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays),
+                    CreatedAt = job.CreatedAt,
+                    RequiredSkills = job.JobProfile.RequiredSkills
+                        .Select(requiredSkill => requiredSkill.Skill.Name)
+                        .OrderBy(name => name)
+                        .ToList()
+                })
+                .ToListAsync(cancellationToken);
+
+            return new JobSearchResponseDto
+            {
+                Items = items,
+                Page = page,
+                PageSize = pageSize,
+                TotalCount = totalCount
+            };
+        }
+
+        public async Task<PublicEmployerSearchDto> SearchPublicEmployersAsync(
+            string? name, string? industry, int page, CancellationToken cancellationToken, int pageSize = 12)
+        {
+            pageSize = Math.Clamp(pageSize, 1, 48);
+            var publicJobs = PublicJobsQuery();
+            var industries = await publicJobs
+                .Select(job => job.Company.Industry!)
+                .Where(value => value != null && value != string.Empty)
+                .Distinct()
+                .OrderBy(value => value)
+                .ToListAsync(cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                var pattern = $"%{name.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%";
+                publicJobs = publicJobs.Where(job => EF.Functions.ILike(job.Company.CompanyName, pattern, "\\"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(industry))
+                publicJobs = publicJobs.Where(job => job.Company.Industry == industry);
+
+            var employers = publicJobs
+                .GroupBy(job => new { job.CompanyId, job.Company.CompanyName, job.Company.Industry, job.Company.LogoUrl })
+                .Select(group => new
+                {
+                    group.Key.CompanyId,
+                    group.Key.CompanyName,
+                    group.Key.Industry,
+                    group.Key.LogoUrl,
+                    Count = group.Count()
+                });
+
+            var totalCount = await employers.CountAsync(cancellationToken);
+            var currentPage = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling((double)totalCount / pageSize)));
+            var items = await employers
+                .OrderByDescending(employer => employer.Count)
+                .ThenBy(employer => employer.CompanyName)
+                .ThenBy(employer => employer.CompanyId)
+                .Skip((currentPage - 1) * pageSize)
+                .Take(pageSize)
+                .Select(employer => new PublicEmployerDto(
+                    employer.CompanyId, employer.CompanyName, employer.Industry, employer.LogoUrl, employer.Count))
+                .ToListAsync(cancellationToken);
+
+            return new PublicEmployerSearchDto(items, industries, currentPage, pageSize, totalCount);
+        }
+
+        public async Task<JobDetailsDto?> GetPublicJobDetailsAsync(long jobId, CancellationToken cancellationToken = default)
+        {
+            return await PublicJobsQuery()
+                .Where(job => job.Id == jobId)
+                .Select(job => new JobDetailsDto
+                {
+                    Id = job.Id,
+                    Title = job.Title,
+                    Position = job.Position,
+                    CategoryName = job.Category == null ? null : job.Category.Name,
+                    Location = job.JobProfile.Location,
+                    SalaryMin = job.JobProfile.SalaryMin,
+                    SalaryMax = job.JobProfile.SalaryMax,
+                    IsSalaryNegotiable = job.JobProfile.IsSalaryNegotiable,
+                    EmploymentType = job.JobProfile.EmploymentType,
+                    WorkMode = job.JobProfile.WorkMode,
+                    ExperienceRequired = job.JobProfile.ExperienceRequired,
+                    EducationRequired = job.JobProfile.EducationRequired,
+                    Quantity = job.JobProfile.Quantity,
+                    ApplicationDeadline = job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays),
+                    CreatedAt = job.CreatedAt,
+                    JobDescription = job.JobProfile.JobDescription,
+                    JobRequirements = job.JobProfile.JobRequirements,
+                    JobBenefits = job.JobProfile.JobBenefits,
+                    RequiredSkills = job.JobProfile.RequiredSkills
+                        .Select(requiredSkill => requiredSkill.Skill.Name)
+                        .OrderBy(name => name)
+                        .ToList(),
+                    Company = new JobCompanyDto
+                    {
+                        Name = job.Company.CompanyName,
+                        LogoUrl = job.Company.LogoUrl,
+                        Industry = job.Company.Industry,
+                        CompanySize = job.Company.CompanySize,
+                        Website = job.Company.Website,
+                        Description = job.Company.Description,
+                        Address = job.Company.Address
+                    }
+                })
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        public static IQueryable<Job> ApplySearchFilters(IQueryable<Job> query, JobSearchRequestDto request)
+        {
+            if (request.CompanyId is long companyId)
+                query = query.Where(job => job.CompanyId == companyId);
 
             var keyword = request.Keyword?.Trim();
             if (!string.IsNullOrWhiteSpace(keyword))
@@ -554,85 +742,7 @@ namespace CareerConnect.Infrastructure.Persistence
                 query = query.Where(job => job.CategoryId == request.CategoryId.Value);
             }
 
-            var totalCount = await query.CountAsync();
-            var items = await query
-                .OrderByDescending(job => job.CreatedAt)
-                .ThenByDescending(job => job.Id)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .Select(job => new JobListItemDto
-                {
-                    Id = job.Id,
-                    Title = job.Title,
-                    Position = job.Position,
-                    CompanyName = job.Company.CompanyName,
-                    Industry = job.Company.Industry,
-                    CategoryName = job.Category == null ? null : job.Category.Name,
-                    Location = job.JobProfile.Location,
-                    SalaryMin = job.JobProfile.SalaryMin,
-                    SalaryMax = job.JobProfile.SalaryMax,
-                    IsSalaryNegotiable = job.JobProfile.IsSalaryNegotiable,
-                    EmploymentType = job.JobProfile.EmploymentType,
-                    WorkMode = job.JobProfile.WorkMode,
-                    ExperienceRequired = job.JobProfile.ExperienceRequired,
-                    Quantity = job.JobProfile.Quantity,
-                    ApplicationDeadline = job.ApplicationDeadline,
-                    CreatedAt = job.CreatedAt,
-                    RequiredSkills = job.JobProfile.RequiredSkills
-                        .Select(requiredSkill => requiredSkill.Skill.Name)
-                        .OrderBy(name => name)
-                        .ToList()
-                })
-                .ToListAsync();
-
-            return new JobSearchResponseDto
-            {
-                Items = items,
-                Page = page,
-                PageSize = pageSize,
-                TotalCount = totalCount
-            };
-        }
-
-        public async Task<JobDetailsDto?> GetPublicJobDetailsAsync(long jobId)
-        {
-            return await PublicJobsQuery()
-                .Where(job => job.Id == jobId)
-                .Select(job => new JobDetailsDto
-                {
-                    Id = job.Id,
-                    Title = job.Title,
-                    Position = job.Position,
-                    CategoryName = job.Category == null ? null : job.Category.Name,
-                    Location = job.JobProfile.Location,
-                    SalaryMin = job.JobProfile.SalaryMin,
-                    SalaryMax = job.JobProfile.SalaryMax,
-                    IsSalaryNegotiable = job.JobProfile.IsSalaryNegotiable,
-                    EmploymentType = job.JobProfile.EmploymentType,
-                    WorkMode = job.JobProfile.WorkMode,
-                    ExperienceRequired = job.JobProfile.ExperienceRequired,
-                    EducationRequired = job.JobProfile.EducationRequired,
-                    Quantity = job.JobProfile.Quantity,
-                    ApplicationDeadline = job.ApplicationDeadline,
-                    CreatedAt = job.CreatedAt,
-                    JobDescription = job.JobProfile.JobDescription,
-                    JobRequirements = job.JobProfile.JobRequirements,
-                    JobBenefits = job.JobProfile.JobBenefits,
-                    RequiredSkills = job.JobProfile.RequiredSkills
-                        .Select(requiredSkill => requiredSkill.Skill.Name)
-                        .OrderBy(name => name)
-                        .ToList(),
-                    Company = new JobCompanyDto
-                    {
-                        Name = job.Company.CompanyName,
-                        Industry = job.Company.Industry,
-                        CompanySize = job.Company.CompanySize,
-                        Website = job.Company.Website,
-                        Description = job.Company.Description,
-                        Address = job.Company.Address
-                    }
-                })
-                .SingleOrDefaultAsync();
+            return query;
         }
 
         private IQueryable<Job> PublicJobsQuery()
@@ -640,6 +750,7 @@ namespace CareerConnect.Infrastructure.Persistence
             return _context.Jobs
                 .AsNoTracking()
                 .Where(job => job.Status == "OPEN")
+                .Where(job => (job.ApplicationDeadline ?? job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) > DateTime.UtcNow)
                 .Where(job => job.Company.Status == "ACTIVE");
         }
     }

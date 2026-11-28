@@ -32,6 +32,26 @@ namespace CareerConnect.Api.Controllers
             return Ok(stats);
         }
 
+        [HttpGet("package-payment-summary")]
+        public async Task<IActionResult> GetPackagePaymentSummary([FromQuery] string month, CancellationToken cancellationToken)
+        {
+            if (!IsAdmin()) return StatusCode(403, new { message = "Bạn không có quyền truy cập." });
+            if (!DateOnly.TryParseExact(month + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var firstDay) || firstDay.Year is < 1900 or > 9998)
+                return BadRequest(new { message = "Tháng thống kê cần có định dạng yyyy-MM." });
+
+            var start = new DateTimeOffset(firstDay.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+            return Ok(await _adminService.GetPackagePaymentSummaryAsync(start.ToUniversalTime(),
+                start.AddMonths(1).ToUniversalTime(), cancellationToken));
+        }
+
+        [HttpGet("job-activity")]
+        public async Task<IActionResult> GetJobActivity()
+        {
+            if (!IsAdmin()) return StatusCode(403, new { message = "Bạn không có quyền truy cập." });
+            return Ok(await _adminService.GetJobActivityAsync());
+        }
+
         [HttpGet("users")]
         public async Task<IActionResult> GetAllUsers()
         {

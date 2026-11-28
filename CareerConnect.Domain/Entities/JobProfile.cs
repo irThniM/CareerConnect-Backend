@@ -28,6 +28,8 @@ namespace CareerConnect.Domain.Entities
         // Dimension is configured with the pgvector column in AppDbContext.
         public Vector? Embedding { get; set; }
         public DateTime? EmbeddingUpdatedAt { get; set; }
+        public Vector? LocalEmbedding { get; set; }
+        public string? LocalEmbeddingVersion { get; set; }
 
         public Job Job { get; set; } = null!;
         public ICollection<JobRequiredSkill> RequiredSkills { get; set; } = new List<JobRequiredSkill>();

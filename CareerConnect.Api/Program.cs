@@ -1,10 +1,24 @@
 using CareerConnect.Api.Extensions;
+using CareerConnect.Api.Services;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Thêm Controllers và Swagger
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("password-recovery", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(5),
+            QueueLimit = 0
+        }));
+});
 builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "CareerConnect API", Version = "v1" });
@@ -38,6 +52,9 @@ builder.Services.AddSwaggerGen(c =>
 
 // Gọi hàm mở rộng cấu hình Database & Auth Services ở đây
 builder.Services.AddDatabaseConfiguration(builder.Configuration);
+builder.Services.AddHostedService<LocalEmbeddingWorker>();
+if (builder.Configuration.GetValue("DemoJobs:AutoRenew", true))
+    builder.Services.AddHostedService<DemoJobRenewalWorker>();
 
 var app = builder.Build();
 
@@ -48,7 +65,9 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseRouting();
 app.UseCors("AllowReactApp");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseHttpsRedirection();
 app.UseAuthorization();

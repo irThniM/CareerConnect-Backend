@@ -24,6 +24,7 @@
   <ItemGroup>
     <Folder Include="Middlewares\" />
     <Folder Include="Filters\" />
+    <EmbeddedResource Include="Ranking\candidate-ranker.json" LogicalName="CareerConnect.Api.Ranking.candidate-ranker.json" />
   </ItemGroup>
 
 </Project>

@@ -18,6 +18,7 @@
         public string? Description { get; set; }
         public string Status { get; set; } = "ACTIVE"; // Trạng thái xác minh trên CareerConnect: PENDING, ACTIVE, BANNED
         public string? LicensePdfUrl { get; set; }
+        public string? LogoUrl { get; set; }
 
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

@@ -27,16 +27,31 @@ namespace CareerConnect.Api.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> Search([FromQuery] JobSearchRequestDto request)
+        public async Task<IActionResult> Search([FromQuery] JobSearchRequestDto request, CancellationToken cancellationToken)
         {
-            var result = await _jobService.SearchPublicJobsAsync(request);
+            var result = await _jobService.SearchPublicJobsAsync(request, cancellationToken);
+            return Ok(result);
+        }
+
+        [HttpGet("employers")]
+        public async Task<IActionResult> SearchEmployers(
+            [FromQuery] string? name,
+            [FromQuery] string? industry,
+            [FromQuery] int page,
+            CancellationToken cancellationToken,
+            [FromQuery] int pageSize = 12)
+        {
+            if (name?.Length > 200 || industry?.Length > 200)
+                return BadRequest(new { message = "Tên doanh nghiệp và ngành nghề tối đa 200 ký tự." });
+
+            var result = await _jobService.SearchPublicEmployersAsync(name, industry, page, cancellationToken, pageSize);
             return Ok(result);
         }
 
         [HttpGet("{jobId:long}")]
-        public async Task<IActionResult> GetDetails(long jobId)
+        public async Task<IActionResult> GetDetails(long jobId, CancellationToken cancellationToken)
         {
-            var job = await _jobService.GetPublicJobDetailsAsync(jobId);
+            var job = await _jobService.GetPublicJobDetailsAsync(jobId, cancellationToken);
             return job is null ? NotFound(new { message = "Không tìm thấy tin tuyển dụng." }) : Ok(job);
         }
     }

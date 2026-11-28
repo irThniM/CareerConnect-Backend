@@ -1,11 +1,10 @@
-using CareerConnect.Application.Auth.Requests;
+using CareerConnect.Domain.Enums;
 
 namespace CareerConnect.Application.Auth.Services;
 
-/// <summary>Planned recovery/Google sign-in extension. Existing IAuthService remains unchanged.</summary>
 public interface IAuthRecoveryService
 {
-    Task RequestPasswordResetAsync(ForgotPasswordRequestDto request, CancellationToken cancellationToken = default);
-    Task ResetPasswordAsync(ResetPasswordRequestDto request, CancellationToken cancellationToken = default);
-    Task<object> SignInWithGoogleAsync(string identityToken, CancellationToken cancellationToken = default);
+    bool IsConfigured { get; }
+    Task RequestPasswordResetAsync(AccountType portal, string email, CancellationToken cancellationToken);
+    Task<bool> ResetPasswordAsync(AccountType portal, string token, string newPassword, CancellationToken cancellationToken);
 }

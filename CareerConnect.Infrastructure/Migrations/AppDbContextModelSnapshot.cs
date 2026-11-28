@@ -104,6 +104,96 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.ToTable("application_status_histories", (string)null);
                 });
 
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiAnalysis", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("JobId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobId");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasFilter("\"ResultJson\" IS NULL");
+
+                    b.HasIndex("UserId", "JobId", "Fingerprint")
+                        .IsUnique();
+
+                    b.ToTable("candidate_ai_analyses", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiOrder", b =>
+                {
+                    b.Property<string>("Reference")
+                        .HasMaxLength(35)
+                        .HasColumnType("character varying(35)");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Credits")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LinesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Reference");
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.ToTable("candidate_ai_orders", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiWallet", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Credits")
+                        .HasColumnType("integer");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("candidate_ai_wallets", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_candidate_ai_wallet_credits", "\"Credits\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateProfile", b =>
                 {
                     b.Property<long>("Id")
@@ -133,6 +223,12 @@ namespace CareerConnect.Infrastructure.Migrations
 
                     b.Property<bool>("IsLookingForJob")
                         .HasColumnType("boolean");
+
+                    b.Property<Vector>("LocalEmbedding")
+                        .HasColumnType("vector(24)");
+
+                    b.Property<string>("LocalEmbeddingVersion")
+                        .HasColumnType("text");
 
                     b.Property<string>("NormalizedText")
                         .HasColumnType("text");
@@ -198,6 +294,45 @@ namespace CareerConnect.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("candidate_skills", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Comment", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("PostId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("PostId", "Status", "Id");
+
+                    b.ToTable("feed_comments", (string)null);
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.CompanyMember", b =>
@@ -292,6 +427,9 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Property<string>("LicensePdfUrl")
                         .HasColumnType("text");
 
+                    b.Property<string>("LogoUrl")
+                        .HasColumnType("text");
+
                     b.Property<string>("PhoneNumber")
                         .HasColumnType("text");
 
@@ -362,6 +500,63 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.HasIndex("CompanyId", "Status", "EndAt");
 
                     b.ToTable("company_subscriptions", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.EmployerSupportTicket", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<long>("CompanyId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("RepliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RepliedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reply")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<Guid>("SubmittedBy")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RepliedBy");
+
+                    b.HasIndex("CompanyId", "CreatedAt");
+
+                    b.HasIndex("SubmittedBy", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("employer_support_tickets", (string)null);
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.InterviewSchedule", b =>
@@ -482,6 +677,12 @@ namespace CareerConnect.Infrastructure.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<string[]>("EmployerLabels")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("ARRAY[]::text[]");
+
                     b.Property<long?>("InvitationId")
                         .HasColumnType("bigint");
 
@@ -521,6 +722,9 @@ namespace CareerConnect.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("InvitationId")
+                        .IsUnique();
+
                     b.HasIndex("ResumeId");
 
                     b.HasIndex("CandidateProfileId", "AppliedAt");
@@ -557,6 +761,101 @@ namespace CareerConnect.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("job_categories", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.JobInvitation", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("CandidateProfileId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("InvitedByMemberId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("JobId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("RespondedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CandidateProfileId");
+
+                    b.HasIndex("InvitedByMemberId");
+
+                    b.HasIndex("JobId", "CandidateProfileId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_job_invitations_job_candidate");
+
+                    b.ToTable("job_invitations", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.JobOffer", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("ApplicationId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("GrossSalaryVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("RespondBy")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RespondedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SentByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<string>("Terms")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SentByUserId");
+
+                    b.HasIndex("ApplicationId", "Id");
+
+                    b.ToTable("job_offers", (string)null);
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.JobProfile", b =>
@@ -598,6 +897,12 @@ namespace CareerConnect.Infrastructure.Migrations
 
                     b.Property<string>("JobRequirements")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Vector>("LocalEmbedding")
+                        .HasColumnType("vector(24)");
+
+                    b.Property<string>("LocalEmbeddingVersion")
                         .HasColumnType("text");
 
                     b.Property<string>("Location")
@@ -655,6 +960,57 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.ToTable("job_required_skills", (string)null);
                 });
 
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Notification", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsRead")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TargetUrl")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Id");
+
+                    b.HasIndex("UserId", "IsRead");
+
+                    b.HasIndex("UserId", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("notifications", (string)null);
+                });
+
             modelBuilder.Entity("CareerConnect.Domain.Entities.Package", b =>
                 {
                     b.Property<long>("Id")
@@ -691,11 +1047,62 @@ namespace CareerConnect.Infrastructure.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<int>("PromotionDiscountPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTimeOffset?>("PromotionEndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("PromotionIsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("PromotionName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("PromotionStartsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("UpgradeDiscountPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(10);
+
                     b.HasKey("Id");
 
                     b.HasIndex("IsActive");
 
                     b.ToTable("packages", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.PasswordResetGrant", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AccountUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("password_reset_grants", (string)null);
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.PaymentTransaction", b =>
@@ -761,6 +1168,138 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.HasIndex("CompanyId", "CreatedAt");
 
                     b.ToTable("payment_transactions", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Post", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("AuthorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(5000)
+                        .HasColumnType("character varying(5000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ImageUrlsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string[]>("Tags")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AuthorUserId");
+
+                    b.HasIndex("Tags");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Tags"), "gin");
+
+                    b.HasIndex("Status", "Id");
+
+                    b.ToTable("feed_posts", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.PostInteraction", b =>
+                {
+                    b.Property<long>("PostId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("PostId", "UserId", "Kind");
+
+                    b.HasIndex("UserId", "Kind", "PostId");
+
+                    b.ToTable("feed_post_interactions", (string)null);
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.RecruitmentPlan", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal?>("BudgetVnd")
+                        .HasPrecision(15)
+                        .HasColumnType("numeric(15,0)");
+
+                    b.Property<long>("CompanyId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Headcount")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("JobId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Level")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Position")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<DateOnly?>("TargetDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobId");
+
+                    b.HasIndex("CompanyId", "UpdatedAt");
+
+                    b.ToTable("recruitment_plans", (string)null);
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.Resume", b =>
@@ -958,6 +1497,39 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Navigation("ChangedByUser");
                 });
 
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiAnalysis", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.Job", null)
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiOrder", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateAiWallet", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.User", null)
+                        .WithOne()
+                        .HasForeignKey("CareerConnect.Domain.Entities.CandidateAiWallet", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CareerConnect.Domain.Entities.CandidateProfile", b =>
                 {
                     b.HasOne("CareerConnect.Domain.Entities.User", "User")
@@ -986,6 +1558,25 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Navigation("CandidateProfile");
 
                     b.Navigation("Skill");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Comment", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.Post", "Post")
+                        .WithMany("Comments")
+                        .HasForeignKey("PostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Post");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.CompanyMember", b =>
@@ -1024,6 +1615,32 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Navigation("Company");
 
                     b.Navigation("Package");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.EmployerSupportTicket", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.CompanyProfile", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", "Responder")
+                        .WithMany()
+                        .HasForeignKey("RepliedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", "Submitter")
+                        .WithMany()
+                        .HasForeignKey("SubmittedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Company");
+
+                    b.Navigation("Responder");
+
+                    b.Navigation("Submitter");
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.InterviewSchedule", b =>
@@ -1079,6 +1696,11 @@ namespace CareerConnect.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("CareerConnect.Domain.Entities.JobInvitation", "Invitation")
+                        .WithOne()
+                        .HasForeignKey("CareerConnect.Domain.Entities.JobApplication", "InvitationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("CareerConnect.Domain.Entities.Job", "Job")
                         .WithMany()
                         .HasForeignKey("JobId")
@@ -1092,9 +1714,57 @@ namespace CareerConnect.Infrastructure.Migrations
 
                     b.Navigation("CandidateProfile");
 
+                    b.Navigation("Invitation");
+
                     b.Navigation("Job");
 
                     b.Navigation("Resume");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.JobInvitation", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.CandidateProfile", "CandidateProfile")
+                        .WithMany()
+                        .HasForeignKey("CandidateProfileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.CompanyMember", "InvitedByMember")
+                        .WithMany()
+                        .HasForeignKey("InvitedByMemberId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CandidateProfile");
+
+                    b.Navigation("InvitedByMember");
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.JobOffer", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.JobApplication", "Application")
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", "SentByUser")
+                        .WithMany()
+                        .HasForeignKey("SentByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Application");
+
+                    b.Navigation("SentByUser");
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.JobProfile", b =>
@@ -1127,6 +1797,28 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Navigation("Skill");
                 });
 
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Notification", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.PasswordResetGrant", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.User", "User")
+                        .WithOne()
+                        .HasForeignKey("CareerConnect.Domain.Entities.PasswordResetGrant", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("CareerConnect.Domain.Entities.PaymentTransaction", b =>
                 {
                     b.HasOne("CareerConnect.Domain.Entities.CompanyProfile", "Company")
@@ -1143,6 +1835,52 @@ namespace CareerConnect.Infrastructure.Migrations
                     b.Navigation("Company");
 
                     b.Navigation("Subscription");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Post", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.User", "Author")
+                        .WithMany()
+                        .HasForeignKey("AuthorUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Author");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.PostInteraction", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.Post", "Post")
+                        .WithMany("Interactions")
+                        .HasForeignKey("PostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Post");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.RecruitmentPlan", b =>
+                {
+                    b.HasOne("CareerConnect.Domain.Entities.CompanyProfile", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CareerConnect.Domain.Entities.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Company");
+
+                    b.Navigation("Job");
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.Resume", b =>
@@ -1195,6 +1933,13 @@ namespace CareerConnect.Infrastructure.Migrations
             modelBuilder.Entity("CareerConnect.Domain.Entities.JobProfile", b =>
                 {
                     b.Navigation("RequiredSkills");
+                });
+
+            modelBuilder.Entity("CareerConnect.Domain.Entities.Post", b =>
+                {
+                    b.Navigation("Comments");
+
+                    b.Navigation("Interactions");
                 });
 
             modelBuilder.Entity("CareerConnect.Domain.Entities.User", b =>

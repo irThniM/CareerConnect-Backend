@@ -3,6 +3,7 @@ using CareerConnect.Application.Employer.Exceptions;
 using CareerConnect.Application.Jobs.Exceptions;
 using CareerConnect.Application.Jobs.Services;
 using CareerConnect.Domain.Enums;
+using CareerConnect.Api.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
@@ -26,20 +27,7 @@ namespace CareerConnect.Api.Controllers
         [HttpGet("dashboard")]
         public async Task<IActionResult> GetDashboard()
         {
-            var accountType = User.FindFirst("account_type")?.Value ?? User.FindFirst("AccountType")?.Value;
-            if (accountType != AccountType.Employer.ToString())
-            {
-                return StatusCode(403, new { message = "Chỉ tài khoản Nhà tuyển dụng mới được xem bảng điều khiển này." });
-            }
-
-            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                              ?? User.FindFirst("sub")?.Value
-                              ?? User.FindFirst("id")?.Value
-                              ?? User.FindFirst("UserId")?.Value;
-            if (!Guid.TryParse(userIdClaim, out var userId))
-            {
-                return Unauthorized(new { message = "Không thể xác định tài khoản. Vui lòng đăng nhập lại." });
-            }
+            if (!TryGetEmployerUserId(out var userId, out var accessError)) return accessError!;
 
             var dashboard = await _jobService.GetEmployerDashboardAsync(userId);
             return dashboard is null
@@ -47,20 +35,11 @@ namespace CareerConnect.Api.Controllers
                 : Ok(dashboard);
         }
 
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
         [HttpPost("create")]
         public async Task<IActionResult> CreateJob([FromBody] CreateJobRequestDto request)
         {
-            var accountType = User.FindFirst("account_type")?.Value ?? User.FindFirst("AccountType")?.Value;
-            if (accountType != AccountType.Employer.ToString())
-            {
-                return StatusCode(403, new { message = "Chỉ tài khoản Doanh nghiệp mới được đăng tin." });
-            }
-
-            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!Guid.TryParse(userIdClaim, out var userId))
-            {
-                return Unauthorized(new { message = "Không thể xác định tài khoản. Vui lòng đăng nhập lại." });
-            }
+            if (!TryGetEmployerUserId(out var userId, out var accessError)) return accessError!;
 
             try
             {
@@ -71,9 +50,13 @@ namespace CareerConnect.Api.Controllers
             {
                 return BadRequest(new { message = ex.Message });
             }
+            catch (InvalidJobSkillException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
             catch (JobPostCreditsExhaustedException ex)
             {
-                return Conflict(new { message = ex.Message });
+                return Conflict(new { message = ex.Message, code = "JOB_POST_CREDITS_EXHAUSTED" });
             }
             catch (JobPostingNotAllowedException ex)
             {
@@ -87,6 +70,7 @@ namespace CareerConnect.Api.Controllers
             }
         }
 
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
         [HttpGet("{jobId:long}/edit")]
         public async Task<IActionResult> GetJobForEdit(long jobId, CancellationToken cancellationToken)
         {
@@ -103,6 +87,7 @@ namespace CareerConnect.Api.Controllers
             }
         }
 
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
         [HttpPut("{jobId:long}")]
         public async Task<IActionResult> UpdateJob(
             long jobId,
@@ -136,6 +121,76 @@ namespace CareerConnect.Api.Controllers
             }
         }
 
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
+        [HttpPost("{jobId:long}/repost")]
+        public async Task<IActionResult> RepostJob(
+            long jobId,
+            [FromBody] CreateJobRequestDto request,
+            CancellationToken cancellationToken)
+        {
+            if (!TryGetEmployerUserId(out var userId, out var accessError)) return accessError!;
+
+            try
+            {
+                var reposted = await _jobService.RepostJobAsync(userId, jobId, request, cancellationToken);
+                return reposted
+                    ? Ok(new { message = "Đã đăng lại tin tuyển dụng trong 30 ngày." })
+                    : NotFound(new { message = "Không tìm thấy tin tuyển dụng." });
+            }
+            catch (InvalidJobCategoryException exception)
+            {
+                return BadRequest(new { message = exception.Message });
+            }
+            catch (InvalidJobSkillException exception)
+            {
+                return BadRequest(new { message = exception.Message });
+            }
+            catch (JobPublicationConflictException exception)
+            {
+                return Conflict(new { message = exception.Message, code = "JOB_NOT_REPOSTABLE" });
+            }
+            catch (JobPostCreditsExhaustedException exception)
+            {
+                return Conflict(new { message = exception.Message, code = "JOB_POST_CREDITS_EXHAUSTED" });
+            }
+            catch (JobPostingNotAllowedException exception)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = exception.Message });
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(exception, "Unable to repost job {JobId} for user {UserId}.", jobId, userId);
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Không thể đăng lại tin lúc này. Vui lòng thử lại sau." });
+            }
+        }
+
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
+        [HttpPut("{jobId:long}/close")]
+        public async Task<IActionResult> CloseJob(long jobId, CancellationToken cancellationToken)
+        {
+            if (!TryGetEmployerUserId(out var userId, out var accessError)) return accessError!;
+
+            try
+            {
+                var closed = await _jobService.CloseJobAsync(userId, jobId, cancellationToken);
+                return closed
+                    ? Ok(new { message = "Đã đóng tin tuyển dụng." })
+                    : NotFound(new { message = "Không tìm thấy tin tuyển dụng." });
+            }
+            catch (JobPostingNotAllowedException exception)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = exception.Message });
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(exception, "Unable to close job {JobId} for user {UserId}.", jobId, userId);
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Không thể đóng tin lúc này. Vui lòng thử lại sau." });
+            }
+        }
+
+        [Authorize(Policy = EmployerVerificationPolicy.Name)]
         [HttpPut("{jobId:long}/deadline")]
         public async Task<IActionResult> ExtendJobDeadline(
             long jobId,
@@ -149,9 +204,9 @@ namespace CareerConnect.Api.Controllers
                 var updated = await _jobService.ExtendJobDeadlineAsync(userId, jobId, request.ApplicationDeadline, cancellationToken);
                 return updated ? Ok(new { message = "Đã gia hạn hạn nhận hồ sơ." }) : NotFound(new { message = "Không tìm thấy tin tuyển dụng." });
             }
-            catch (ArgumentException exception)
+            catch (JobPublicationConflictException exception)
             {
-                return BadRequest(new { message = exception.Message });
+                return StatusCode(StatusCodes.Status410Gone, new { message = exception.Message, code = "JOB_DEADLINE_EXTENSION_REMOVED" });
             }
             catch (JobPostingNotAllowedException exception)
             {
@@ -179,7 +234,7 @@ namespace CareerConnect.Api.Controllers
                               ?? User.FindFirst("sub")?.Value
                               ?? User.FindFirst("id")?.Value
                               ?? User.FindFirst("UserId")?.Value;
-            if (!Guid.TryParse(userIdClaim, out userId))
+            if (!Guid.TryParse(userIdClaim, out userId) || userId == Guid.Empty)
             {
                 accessError = Unauthorized(new { message = "Không thể xác định tài khoản. Vui lòng đăng nhập lại." });
                 return false;

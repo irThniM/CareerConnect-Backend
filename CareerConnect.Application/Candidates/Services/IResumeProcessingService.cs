@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CareerConnect.Application.Candidates.Services
 {
     public sealed record ResumeSkill(string Name, string Category);
@@ -14,7 +16,17 @@ namespace CareerConnect.Application.Candidates.Services
         string? SuggestedLocation,
         IReadOnlyList<ResumeSectionItem> WorkExperiences,
         IReadOnlyList<ResumeSectionItem> Projects,
-        IReadOnlyList<ResumeSectionItem> Education);
+        IReadOnlyList<ResumeSectionItem> Education)
+    {
+        public string? SuggestedProfessionalTitle { get; init; }
+        public string? SuggestedPortfolioUrl { get; init; }
+        public IReadOnlyList<string> Languages { get; init; } = Array.Empty<string>();
+        public IReadOnlyList<ResumeSectionItem> Certifications { get; init; } = Array.Empty<ResumeSectionItem>();
+        [JsonIgnore]
+        public byte[]? PortraitImageBytes { get; init; }
+        public string? PortraitContentType { get; init; }
+        public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+    }
 
     public interface IResumeProcessingService
     {

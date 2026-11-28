@@ -1,10 +1,14 @@
+using CareerConnect.Infrastructure.Ai;
 using CareerConnect.Application.Applications.Exceptions;
+using CareerConnect.Application.AiMatching.Services;
 using CareerConnect.Application.Applications.Requests;
 using CareerConnect.Application.Applications.Responses;
 using CareerConnect.Application.Applications.Services;
 using CareerConnect.Application.Candidates.Services;
 using CareerConnect.Application.Interviews.Responses;
 using CareerConnect.Domain.Entities;
+using CareerConnect.Domain.Common;
+using CareerConnect.Application.Companies;
 using Microsoft.EntityFrameworkCore;
 using Pgvector.EntityFrameworkCore;
 
@@ -15,7 +19,7 @@ public sealed class ApplicationService : IApplicationService
     private const int MaximumCoverLetterLength = 2000;
     private static readonly HashSet<string> EmployerStatuses = new(StringComparer.Ordinal)
     {
-        "REVIEWING", "INTERVIEW", "OFFERED", "REJECTED", "HIRED"
+        "REVIEWING", "INTERVIEW", "REJECTED", "HIRED"
     };
 
     private readonly AppDbContext _context;
@@ -54,9 +58,8 @@ public sealed class ApplicationService : IApplicationService
             .FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
 
         if (job is null
-            || job.Status != "OPEN"
-            || job.Company.Status != "ACTIVE"
-            || (job.ApplicationDeadline.HasValue && job.ApplicationDeadline.Value.Date < DateTime.UtcNow.Date))
+            || !JobPublicationPolicy.IsAccepting(job, DateTime.UtcNow)
+            || job.Company.Status != "ACTIVE")
         {
             throw new ApplicationWorkflowException(ApplicationWorkflowError.JobUnavailable,
                 "Tin tuyển dụng đã đóng hoặc không còn nhận hồ sơ.");
@@ -102,16 +105,85 @@ public sealed class ApplicationService : IApplicationService
             CreatedAt = now
         });
 
-        job.ApplicationCount++;
-        job.UpdatedAt = DateTime.UtcNow;
-        _context.JobApplications.Add(application);
-
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // CV import/delete holds this same profile row until its metadata is committed.
+            // Reserve the exact CV we read before saving its application snapshot, so cleanup
+            // either sees this committed application or the submission rejects the changed CV.
+            var resumeId = profile.Resume.Id;
+            var resumePublicId = profile.Resume.CloudinaryPublicId;
+            var resumeUpdatedAt = profile.Resume.UpdatedAt;
+            var resumeReserved = await _context.CandidateProfiles
+                .Where(item => item.Id == profile.Id && item.UserId == candidateUserId
+                    && item.UpdatedAt == profile.UpdatedAt && item.Resume != null
+                    && item.Resume.Id == resumeId && item.Resume.CloudinaryPublicId == resumePublicId
+                    && item.Resume.UpdatedAt == resumeUpdatedAt)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, item => item.UpdatedAt), cancellationToken);
+            if (resumeReserved != 1)
+                throw new ApplicationWorkflowException(ApplicationWorkflowError.ResumeChanged,
+                    "Hồ sơ hoặc CV vừa thay đổi. Hãy tải lại và kiểm tra CV trước khi ứng tuyển.");
+
+            // Check availability again while atomically reserving this submission.
+            // A close/expiry racing the earlier read cannot accept a new application,
+            // and parallel candidates cannot overwrite each other's application count.
+            var accepted = await _context.Jobs.Where(item => item.Id == jobId
+                    && item.Status == "OPEN" && item.Company.Status == "ACTIVE"
+                    && (item.ApplicationDeadline ?? item.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) > DateTime.UtcNow)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.ApplicationCount, item => item.ApplicationCount + 1)
+                    .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), cancellationToken);
+            if (accepted != 1)
+                throw new ApplicationWorkflowException(ApplicationWorkflowError.JobUnavailable,
+                    "Tin tuyển dụng đã đóng hoặc không còn nhận hồ sơ.");
+            var invitation = await _context.JobInvitations.SingleOrDefaultAsync(item =>
+                item.JobId == jobId && item.CandidateProfileId == profile.Id && item.Status == "PENDING"
+                && (!request.InvitationId.HasValue || item.Id == request.InvitationId.Value), cancellationToken);
+            if (invitation is not null)
+            {
+                var updatedInvitation = await _context.JobInvitations
+                    .Where(item => item.Id == invitation.Id && item.Status == "PENDING")
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.Status, "ACCEPTED")
+                        .SetProperty(item => item.RespondedAt, now), cancellationToken);
+                if (updatedInvitation == 1)
+                {
+                    application.InvitationId = invitation.Id;
+                    application.SourceType = "EMPLOYER_INVITE";
+                }
+            }
+            if (request.InvitationId.HasValue && !application.InvitationId.HasValue)
+                throw new ApplicationWorkflowException(ApplicationWorkflowError.JobUnavailable,
+                    "Lời mời không còn chờ phản hồi. Hãy tải lại danh sách lời mời.");
+
+            _context.JobApplications.Add(application);
+            var jobLabel = Notification.Label(job.Title);
+            var companyLabel = Notification.Label(job.Company.CompanyName);
+            _context.Notifications.Add(new Notification
+            {
+                UserId = candidateUserId,
+                Type = "APPLICATION_SUBMITTED",
+                Title = "Đã gửi hồ sơ ứng tuyển",
+                Content = $"Hồ sơ của bạn cho vị trí “{jobLabel}” đã được gửi đến {companyLabel}.",
+                TargetUrl = $"/applications?jobId={job.Id}",
+                CreatedAt = now
+            });
             await _context.SaveChangesAsync(cancellationToken);
+            var inboxLink = $"/employer/dashboard/applications?jobId={job.Id}";
+            var inboxMessage = $"Có hồ sơ mới cho vị trí “{jobLabel}”. Mở danh sách ứng tuyển để xem.";
+            await _context.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO notifications ("UserId", "Type", "Title", "Content", "TargetUrl", "IsRead", "CreatedAt")
+                SELECT DISTINCT u."Id", 'NEW_APPLICATION', 'Có hồ sơ ứng tuyển mới', {inboxMessage}, {inboxLink}, FALSE, {now}
+                FROM company_members m
+                JOIN users u ON u."Id" = m."UserId"
+                WHERE m."CompanyId" = {job.CompanyId} AND m."Status" = 'ACTIVE'
+                    AND u."Status" = 'Active' AND u."AccountType" = 'Employer'
+                """, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException exception) when (DatabaseConstraintErrors.IsApplicationUniqueViolation(exception))
         {
+            await transaction.RollbackAsync(cancellationToken);
             throw new ApplicationWorkflowException(ApplicationWorkflowError.AlreadyApplied,
                 "Bạn đã ứng tuyển vị trí này rồi.");
         }
@@ -141,7 +213,38 @@ public sealed class ApplicationService : IApplicationService
         var applications = await query
             .OrderByDescending(application => application.AppliedAt)
             .ToListAsync(cancellationToken);
-        return applications.Select(application => ToSummary(application)).ToList();
+        var summaries = applications.Select(application => ToSummary(application)).ToList();
+        if (summaries.Count == 0) return summaries;
+
+        // Personal recruiter details are visible only to a candidate who has applied to
+        // a job created by that member, and only according to that member's settings.
+        var recruiterIds = applications.Select(application => application.Job.CreatedByMemberId).Distinct().ToArray();
+        var recruiters = await _context.CompanyMembers.AsNoTracking()
+            .Where(member => recruiterIds.Contains(member.Id) && member.Status == "ACTIVE")
+            .Select(member => new
+            {
+                member.Id, member.FullName, member.AvatarUrl, member.ContactEmail,
+                member.ZaloNumber, member.FacebookUrl, member.ContactVisibility
+            })
+            .ToListAsync(cancellationToken);
+        var recruiterById = recruiters.ToDictionary(member => member.Id);
+        for (var index = 0; index < applications.Count; index++)
+        {
+            if (!recruiterById.TryGetValue(applications[index].Job.CreatedByMemberId, out var recruiter)) continue;
+            var summary = summaries[index];
+            var visibility = ContactVisibilityPolicy.Parse(recruiter.ContactVisibility);
+            summary.RecruiterName = recruiter.FullName;
+            summary.RecruiterAvatarUrl = recruiter.AvatarUrl;
+            summary.RecruiterContactEmail = visibility.ShowEmail
+                ? recruiter.ContactEmail : null;
+            summary.RecruiterZaloNumber = visibility.ShowZalo
+                ? recruiter.ZaloNumber : null;
+            summary.RecruiterFacebookUrl = visibility.ShowFacebook
+                && Uri.TryCreate(recruiter.FacebookUrl, UriKind.Absolute, out var facebook)
+                && facebook.Scheme == Uri.UriSchemeHttps
+                    ? recruiter.FacebookUrl : null;
+        }
+        return summaries;
     }
 
     public async Task<IReadOnlyList<ApplicationSummaryDto>> GetEmployerApplicationsAsync(
@@ -180,39 +283,90 @@ public sealed class ApplicationService : IApplicationService
             var applications = await query
                 .OrderByDescending(application => application.AppliedAt)
                 .ToListAsync(cancellationToken);
-            return applications.Select(application => ToSummary(application)).ToList();
+            return applications.Select(application => ToSummary(application, includeCandidateContact: true)).ToList();
         }
 
-        var jobEmbedding = await _context.JobProfiles
+        var version = LocalTextEmbedding.Instance.Version;
+        var jobMatchingFacts = await _context.JobProfiles
             .AsNoTracking()
             .Where(profile => profile.JobId == jobId.Value)
-            .Select(profile => profile.Embedding)
+            .Select(profile => new
+            {
+                Embedding = profile.LocalEmbeddingVersion == version ? profile.LocalEmbedding : null,
+                profile.WorkMode,
+                RequiredSkills = profile.RequiredSkills
+                    .Select(skill => new { skill.SkillId, skill.Skill.Name })
+                    .ToList()
+            })
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (jobEmbedding is null)
+        var requiredSkills = jobMatchingFacts?.RequiredSkills
+            .Select(skill => new MatchSkillEvidence(skill.SkillId, skill.Name)).ToArray()
+            ?? Array.Empty<MatchSkillEvidence>();
+        var remote = jobMatchingFacts?.WorkMode == "REMOTE";
+        if (jobMatchingFacts?.Embedding is not { } jobEmbedding)
         {
             var applications = await query
                 .OrderByDescending(application => application.AppliedAt)
                 .ToListAsync(cancellationToken);
-            return applications.Select(application => ToSummary(application, null)).ToList();
+            return await ExplainEmployerApplicationsAsync(
+                applications.Select(application => (Application: application, MatchPercentage: (int?)null)).ToList(),
+                requiredSkills, remote, cancellationToken);
         }
 
         var rankedApplications = await query
             .Select(application => new
             {
                 Application = application,
-                Distance = application.CandidateProfile.Embedding == null
+                Distance = application.CandidateProfile.LocalEmbedding == null
+                    || application.CandidateProfile.LocalEmbeddingVersion != version
                     ? (double?)null
-                    : application.CandidateProfile.Embedding.CosineDistance(jobEmbedding)
+                    : application.CandidateProfile.LocalEmbedding.CosineDistance(jobEmbedding)
             })
             .ToListAsync(cancellationToken);
 
-        return rankedApplications
+        var ranked = rankedApplications
             .OrderBy(result => result.Distance is null)
             .ThenBy(result => result.Distance)
             .ThenByDescending(result => result.Application.AppliedAt)
-            .Select(result => ToSummary(result.Application, CalculateMatchPercentage(result.Distance)))
+            .Select(result => (result.Application, MatchPercentage: CalculateMatchPercentage(result.Distance)))
             .ToList();
+        return await ExplainEmployerApplicationsAsync(ranked, requiredSkills, remote, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<ApplicationSummaryDto>> ExplainEmployerApplicationsAsync(
+        IReadOnlyList<(JobApplication Application, int? MatchPercentage)> ranked,
+        IReadOnlyList<MatchSkillEvidence> requiredSkills, bool remote, CancellationToken cancellationToken)
+    {
+        var summaries = ranked.Select(item => ToSummary(item.Application, item.MatchPercentage, includeCandidateContact: true))
+            .ToList();
+        if (summaries.Count == 0 || (requiredSkills.Count == 0 && !remote)) return summaries;
+        if (requiredSkills.Count == 0)
+        {
+            for (var index = 0; index < ranked.Count; index++)
+                summaries[index].MatchExplanation = MatchExplanationBuilder.Build(ranked[index].MatchPercentage,
+                    requiredSkills, Array.Empty<long>(), remote: remote);
+            return summaries;
+        }
+
+        // The employer query has already restricted applications to companies this user owns.
+        // Load catalog skill IDs for those applicants in one query, not one per card.
+        var candidateIds = ranked.Select(item => item.Application.CandidateProfileId).Distinct().ToArray();
+        var candidateSkills = await _context.CandidateSkills.AsNoTracking()
+            .Where(skill => candidateIds.Contains(skill.CandidateProfileId))
+            .Select(skill => new { skill.CandidateProfileId, skill.SkillId })
+            .ToListAsync(cancellationToken);
+        var skillIdsByCandidate = candidateSkills.GroupBy(skill => skill.CandidateProfileId)
+            .ToDictionary(group => group.Key, group => group.Select(skill => skill.SkillId).ToArray());
+
+        for (var index = 0; index < ranked.Count; index++)
+        {
+            var item = ranked[index];
+            skillIdsByCandidate.TryGetValue(item.Application.CandidateProfileId, out var candidateSkillIds);
+            summaries[index].MatchExplanation = MatchExplanationBuilder.Build(item.MatchPercentage,
+                requiredSkills, candidateSkillIds ?? Array.Empty<long>(), remote: remote);
+        }
+        return summaries;
     }
 
     public async Task<ApplicationSummaryDto> ChangeStatusAsync(
@@ -221,6 +375,16 @@ public sealed class ApplicationService : IApplicationService
         ChangeApplicationStatusRequestDto request,
         CancellationToken cancellationToken = default)
     {
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        var reserved = await _context.JobApplications
+            .Where(item => item.Id == applicationId && item.Job.Company.Status == "ACTIVE"
+                && _context.CompanyMembers.Any(member => member.UserId == employerUserId
+                    && member.CompanyId == item.Job.CompanyId && member.Status == "ACTIVE"))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, item => item.UpdatedAt), cancellationToken);
+        if (reserved != 1)
+            throw new ApplicationWorkflowException(ApplicationWorkflowError.ApplicationNotFound,
+                "Không tìm thấy hồ sơ ứng tuyển của doanh nghiệp.");
+
         var application = await _context.JobApplications
             .Include(item => item.Job)
             .ThenInclude(job => job.Company)
@@ -237,11 +401,12 @@ public sealed class ApplicationService : IApplicationService
 
         await EnsureEmployerOwnsJobAsync(employerUserId, application.Job.CompanyId, cancellationToken);
 
-        var newStatus = request.NewStatus.Trim().ToUpperInvariant();
-        if (!EmployerStatuses.Contains(newStatus))
+        var newStatus = request.NewStatus?.Trim().ToUpperInvariant();
+        if (newStatus is null || !EmployerStatuses.Contains(newStatus))
         {
             throw new ApplicationWorkflowException(ApplicationWorkflowError.InvalidStatus,
-                "Trạng thái cần chọn là đang xem xét, phỏng vấn, đề nghị nhận việc, từ chối hoặc đã tuyển.");
+                newStatus == "OFFERED" ? "Gửi đề nghị trong mục Đề nghị nhận việc."
+                    : "Trạng thái cần chọn là đang xem xét, phỏng vấn, từ chối hoặc đã tuyển.");
         }
 
         if (application.Status is "HIRED" or "REJECTED")
@@ -250,10 +415,20 @@ public sealed class ApplicationService : IApplicationService
                 "Hồ sơ đã kết thúc xử lý nên không thể đổi trạng thái.");
         }
 
+        if (application.Status == "OFFERED" || newStatus == "HIRED")
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (await _context.JobOffers.AnyAsync(offer => offer.ApplicationId == applicationId
+                && (newStatus == "HIRED" || offer.Status == "ACCEPTED"
+                    || (offer.Status == "PENDING" && offer.RespondBy > now)), cancellationToken))
+                throw new ApplicationWorkflowException(ApplicationWorkflowError.InvalidStatus,
+                    "Hãy xử lý đề nghị hiện tại hoặc chốt tuyển trong mục Đề nghị nhận việc.");
+        }
+
         if (newStatus == "INTERVIEW" && (!request.ScheduledStart.HasValue || request.ScheduledStart.Value <= DateTimeOffset.UtcNow))
         {
             throw new ApplicationWorkflowException(ApplicationWorkflowError.InvalidStatus,
-                "Khi mời phỏng vấn, hãy chọn ngày giờ trong tương lai.");
+                "Chọn ngày giờ phỏng vấn trong tương lai.");
         }
 
         var statusChanged = application.Status != newStatus;
@@ -274,9 +449,20 @@ public sealed class ApplicationService : IApplicationService
             application.UpdatedAt = now;
         }
 
-        if (newStatus == "INTERVIEW" && request.ScheduledStart.HasValue)
+        var latestInterview = application.Interviews
+            .Where(interview => interview.Status != "CANCELLED")
+            .OrderByDescending(interview => interview.CreatedAt)
+            .ThenByDescending(interview => interview.Id)
+            .FirstOrDefault();
+        var proposalChanged = newStatus == "INTERVIEW" && request.ScheduledStart.HasValue
+            && (statusChanged || latestInterview is null
+                || latestInterview.Status == "DECLINED"
+                || latestInterview.ScheduledStart != request.ScheduledStart.Value
+                || latestInterview.Note != note);
+
+        if (proposalChanged)
         {
-            foreach (var previous in application.Interviews.Where(interview => interview.Status == "PROPOSED"))
+            foreach (var previous in application.Interviews.Where(interview => interview.Status is "PROPOSED" or "CONFIRMED"))
             {
                 previous.Status = "CANCELLED";
                 previous.UpdatedAt = DateTimeOffset.UtcNow;
@@ -287,7 +473,7 @@ public sealed class ApplicationService : IApplicationService
             {
                 ApplicationId = application.Id,
                 ProposedByUserId = employerUserId,
-                ScheduledStart = request.ScheduledStart.Value,
+                ScheduledStart = request.ScheduledStart!.Value,
                 Note = note,
                 Status = "PROPOSED",
                 CreatedAt = now,
@@ -297,17 +483,32 @@ public sealed class ApplicationService : IApplicationService
         }
         else if (statusChanged && newStatus != "INTERVIEW")
         {
-            foreach (var pendingInterview in application.Interviews.Where(interview => interview.Status == "PROPOSED"))
+            foreach (var pendingInterview in application.Interviews.Where(interview => interview.Status is "PROPOSED" or "CONFIRMED"))
             {
                 pendingInterview.Status = "CANCELLED";
                 pendingInterview.UpdatedAt = DateTimeOffset.UtcNow;
             }
         }
 
-        if (statusChanged || (newStatus == "INTERVIEW" && request.ScheduledStart.HasValue))
+        if (statusChanged || proposalChanged)
         {
+            var company = Notification.Label(application.Job.Company.CompanyName);
+            var job = Notification.Label(application.Job.Title);
+            _context.Notifications.Add(new Notification
+            {
+                UserId = application.CandidateProfile.UserId,
+                Type = proposalChanged ? "INTERVIEW_PROPOSED" : "APPLICATION_STATUS_CHANGED",
+                Title = proposalChanged
+                    ? application.Interviews.Count > 1 ? "Lịch phỏng vấn đã được cập nhật" : "Lịch phỏng vấn đã được ghi nhận"
+                    : "Hồ sơ ứng tuyển có cập nhật",
+                Content = proposalChanged
+                    ? $"{company} đã ghi lịch phỏng vấn cho vị trí “{job}”. Mở hồ sơ để xem giờ hẹn và địa điểm."
+                    : $"{company} vừa cập nhật hồ sơ của bạn cho vị trí “{job}”.",
+                TargetUrl = $"/applications?jobId={application.JobId}"
+            });
             await _context.SaveChangesAsync(cancellationToken);
         }
+        await transaction.CommitAsync(cancellationToken);
 
         return ToSummary(application);
     }
@@ -348,6 +549,7 @@ public sealed class ApplicationService : IApplicationService
         .Include(application => application.Job)
             .ThenInclude(job => job.Company)
         .Include(application => application.CandidateProfile)
+            .ThenInclude(profile => profile.User)
         .Include(application => application.StatusHistory)
         .Include(application => application.Interviews);
 
@@ -368,7 +570,7 @@ public sealed class ApplicationService : IApplicationService
         }
     }
 
-    private static ApplicationSummaryDto ToSummary(JobApplication application, int? matchPercentage = null) => new()
+    private static ApplicationSummaryDto ToSummary(JobApplication application, int? matchPercentage = null, bool includeCandidateContact = false) => new()
     {
         Id = application.Id,
         JobId = application.JobId,
@@ -376,8 +578,15 @@ public sealed class ApplicationService : IApplicationService
         CompanyName = application.Job.Company.CompanyName,
         CandidateName = application.CandidateProfile.FullName,
         CandidateTitle = application.CandidateProfile.ProfessionalTitle,
+        CandidateEmail = includeCandidateContact ? application.CandidateProfile.User.Email : null,
+        CandidatePhoneNumber = includeCandidateContact ? application.CandidateProfile.PhoneNumber : null,
+        CompanyContactEmail = application.Job.Company.ContactEmail,
+        CompanyPhoneNumber = application.Job.Company.PhoneNumber,
+        JobStatus = JobPublicationPolicy.EffectiveStatus(application.Job, DateTime.UtcNow),
+        ApplicationDeadline = JobPublicationPolicy.ExpiresAt(application.Job),
         MatchPercentage = matchPercentage,
         ResumeFileName = application.ResumeFileNameSnapshot,
+        EmployerLabels = includeCandidateContact ? application.EmployerLabels : null,
         CoverLetter = application.CoverLetter,
         Status = application.Status,
         AppliedAt = application.AppliedAt,
@@ -391,7 +600,8 @@ public sealed class ApplicationService : IApplicationService
                 ScheduledStart = interview.ScheduledStart,
                 Status = interview.Status,
                 Note = interview.Note,
-                ResponseNote = interview.ResponseNote
+                ResponseNote = interview.ResponseNote,
+                RespondedAt = interview.RespondedAt
             })
             .ToList(),
         StatusHistory = application.StatusHistory

@@ -9,19 +9,25 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using System.Xml;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.PageSegmenter;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.ReadingOrderDetector;
+using CareerConnect.Infrastructure.Ai.ResumeImport;
 
 namespace CareerConnect.Infrastructure.Ai
 {
     /// <summary>
     /// Trích xuất nội dung PDF/DOCX bằng thư viện cục bộ, nhận diện kỹ năng từ
     /// danh mục trong database và dùng quy tắc để tìm phần giới thiệu CV.
-    /// Dịch vụ này không gọi Gemini hay dịch vụ AI bên ngoài.
+    /// Bộ trích xuất văn bản và nhận dạng kỹ năng chạy trong backend.
     /// </summary>
     public sealed class ResumeProcessingService : IResumeProcessingService
     {
         private const int MaxExtractedCharacters = 100_000;
         private const int MaxOcrPages = 10;
+        private static readonly SemaphoreSlim DocumentGate = new(Math.Clamp(Environment.ProcessorCount / 4, 1, 2));
+        private static readonly ResumeFaceLocator FaceLocator = new();
         private static readonly string TesseractExecutablePath =
             Environment.GetEnvironmentVariable("TESSERACT_EXECUTABLE_PATH")
             ?? (OperatingSystem.IsWindows()
@@ -311,32 +317,19 @@ namespace CareerConnect.Infrastructure.Ai
         {
             cancellationToken.ThrowIfCancellationRequested();
             var normalizedExtension = extension.TrimStart('.').ToLowerInvariant();
-            string text;
-            string method;
-            switch (normalizedExtension)
+            if (normalizedExtension is not ("pdf" or "docx"))
+                throw new NotSupportedException("Định dạng CV này chưa hỗ trợ. Hãy lưu CV thành PDF hoặc DOCX.");
+            DocumentContent document;
+            await DocumentGate.WaitAsync(cancellationToken);
+            try
             {
-                case "pdf":
-                    var pdfBytes = await ReadAllBytesAsync(file, cancellationToken);
-                    text = ExtractPdfText(new MemoryStream(pdfBytes, writable: false));
-                    method = "PDF text extraction";
-
-                    if (NormalizeText(text).Length < 40)
-                    {
-                        text = await ExtractPdfTextWithOcrAsync(pdfBytes, cancellationToken);
-                        method = "PDF text extraction + Tesseract OCR";
-                    }
-                    break;
-                case "docx":
-                    text = ExtractDocxText(file);
-                    method = "DOCX text extraction";
-                    break;
-                case "doc":
-                    throw new NotSupportedException("Định dạng DOC cũ chưa hỗ trợ phân tích. Hãy lưu CV thành PDF hoặc DOCX rồi tải lại.");
-                default:
-                    throw new NotSupportedException("Định dạng CV này chưa được hỗ trợ phân tích.");
+                document = normalizedExtension == "pdf"
+                    ? await ReadPdfAsync(await ReadAllBytesAsync(file, cancellationToken), cancellationToken)
+                    : await ReadDocxAsync(file, cancellationToken);
             }
+            finally { DocumentGate.Release(); }
 
-            text = NormalizeText(text);
+            var text = NormalizeText(document.Text);
             if (text.Length < 40)
             {
                 throw new InvalidDataException("Không trích xuất đủ nội dung chữ từ CV. Hãy kiểm tra chất lượng file hoặc tải lên PDF/DOCX có thể chọn và sao chép văn bản.");
@@ -353,6 +346,11 @@ namespace CareerConnect.Infrastructure.Ai
             var skills = await RecognizeSkillsAsync(
                 string.IsNullOrWhiteSpace(skillsText) ? text : skillsText,
                 cancellationToken);
+            foreach (var listed in ReadListedSkills(text))
+            {
+                if (skills.All(skill => !string.Equals(skill.Name, listed, StringComparison.OrdinalIgnoreCase)))
+                    skills.Add(new ResumeSkill(listed, "Kỹ năng khác"));
+            }
             var suggestedSummary = ExtractSummarySection(text)
                 ?? ExtractIntroParagraph(text)
                 ?? ExtractExperienceDescription(text)
@@ -367,31 +365,91 @@ namespace CareerConnect.Infrastructure.Ai
                 .Take(20)
                 .ToArray();
             var projects = ExtractProjectEntries(text);
-            var education = ExtractEducationEntries(text)
-                .Concat(ExtractSectionEntries(text, CertificateHeadings).Where(IsCertificateEntry))
+            var education = ExtractEducationEntries(text).Where(item => !IsCertificateEntry(item))
                 .DistinctBy(item => $"{NormalizeForMatching(item.Title)}|{NormalizeForMatching(item.Organization ?? string.Empty)}")
                 .Take(20)
                 .ToArray();
+            var certifications = ExtractSectionEntries(text, CertificateHeadings)
+                .Concat(ExtractEducationEntries(text).Where(IsCertificateEntry))
+                .DistinctBy(item => NormalizeForMatching(item.Title)).Take(20).ToArray();
+            var firstLines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Take(10);
+            var title = firstLines.FirstOrDefault(line => line.Length is > 4 and <= 100 && !IsSectionHeading(line)
+                && !IsContactLine(line) && Regex.IsMatch(NormalizeForMatching(line),
+                    @"\b(developer|engineer|tester|analyst|designer|accountant|recruiter|specialist|lap trinh vien|ky su|chuyen vien|nhan vien)\b"));
+            var portfolio = Regex.Matches(text, @"https?://[^\s<>]+", RegexOptions.IgnoreCase)
+                .Select(match => match.Value.TrimEnd('.', ',', ')')).FirstOrDefault(value =>
+                    Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host is "github.com" or "gitlab.com" or "behance.net");
+            var languages = ExtractSectionContent(text, ["languages", "language", "ngoại ngữ", "ngôn ngữ"])
+                .Split(['\n', ',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Where(value => value.Length <= 80).Take(10).ToArray();
 
             return new ResumeProcessingResult(
                 text,
-                method,
-                skills,
+                document.Method,
+                skills.Take(50).ToArray(),
                 suggestedSummary,
                 suggestedFullName,
                 suggestedPhoneNumber,
                 suggestedLocation,
                 workExperiences,
                 projects,
-                education);
+                education)
+            {
+                SuggestedProfessionalTitle = title,
+                SuggestedPortfolioUrl = portfolio,
+                Languages = languages,
+                Certifications = certifications,
+                PortraitImageBytes = document.Portrait,
+                PortraitContentType = document.Portrait is null ? null : "image/png",
+                Warnings = document.Warnings
+            };
         }
 
-        private static string ExtractPdfText(Stream stream)
+        public static string? GroundedSkill(string name, string text)
         {
-            stream.Position = 0;
-            using var document = PdfDocument.Open(stream);
-            var pages = document.GetPages().Select(page => page.Text);
-            return string.Join("\n", pages);
+            if (name.Length is < 1 or > 100) return null;
+            var phrase = NormalizeForMatching(name);
+            return phrase.Any(char.IsLetterOrDigit) && ContainsWholePhrase(NormalizeForMatching(text), phrase)
+                ? name : null;
+        }
+
+        private static async Task<DocumentContent> ReadPdfAsync(byte[] bytes, CancellationToken ct)
+        {
+            using var input = new MemoryStream(bytes, writable: false);
+            using var pdf = PdfDocument.Open(input);
+            if (pdf.NumberOfPages is < 1 or > MaxOcrPages) throw new InvalidDataException($"CV chỉ hỗ trợ tối đa {MaxOcrPages} trang.");
+            var collector = new PortraitCollector();
+            var pages = new List<string>();
+            var usedOcr = false;
+            foreach (var page in pdf.GetPages())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (page.Width > 1440 || page.Height > 1440) throw new InvalidDataException("Kích thước trang CV quá lớn.");
+                var words = page.GetWords().ToList();
+                var blocks = words.Count == 0 ? [] : RecursiveXYCut.Instance.GetBlocks(words);
+                var text = string.Join("\n\n", UnsupervisedReadingOrderDetector.Instance.Get(blocks)
+                    .Select(block => string.Join("\n", block.TextLines.Select(line => line.Text))));
+                var needsOcr = NormalizeText(text).Length < 40;
+                try
+                {
+                    using var renderStream = new MemoryStream(bytes, writable: false);
+                    var dpi = needsOcr ? Math.Min(300, (int)(3600 * 72 / Math.Max(page.Width, page.Height))) : 120;
+                    using var rendered = Conversion.ToImages(renderStream, [page.Number - 1], leaveOpen: true,
+                        options: new RenderOptions(Dpi: dpi)).First();
+                    if (needsOcr && !ResumePortraitImages.IsNearlyBlank(rendered))
+                    {
+                        usedOcr = true;
+                        text = await RecognizeImageAsync(ResumePortraitImages.EncodeBounded(rendered, 3600), ct);
+                    }
+                    collector.Add(ResumePortraitImages.EncodeBounded(rendered, 1600), ct);
+                }
+                catch (Exception exception) when (!needsOcr && exception is not OperationCanceledException)
+                {
+                    collector.NoteUnreadableImage();
+                }
+                pages.Add(text);
+            }
+            return collector.Complete(string.Join("\n\n", pages), usedOcr ? "PDF + Tesseract OCR" : "PDF text extraction");
         }
 
         private static async Task<byte[]> ReadAllBytesAsync(Stream stream, CancellationToken cancellationToken)
@@ -402,90 +460,46 @@ namespace CareerConnect.Infrastructure.Ai
             }
 
             using var buffer = new MemoryStream();
-            await stream.CopyToAsync(buffer, cancellationToken);
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+            {
+                if (buffer.Length + read > 10 * 1024 * 1024) throw new InvalidDataException("CV vượt giới hạn 10 MB.");
+                buffer.Write(chunk, 0, read);
+            }
             return buffer.ToArray();
         }
 
-        private static async Task<string> ExtractPdfTextWithOcrAsync(
-            byte[] pdfBytes,
-            CancellationToken cancellationToken)
+        private static async Task<string> RecognizeImageAsync(byte[] image, CancellationToken ct)
         {
             if (Path.IsPathRooted(TesseractExecutablePath) && !File.Exists(TesseractExecutablePath))
-            {
-                throw new InvalidOperationException(
-                    $"Không tìm thấy Tesseract tại '{TesseractExecutablePath}'. Hãy cài Tesseract hoặc đặt biến môi trường TESSERACT_EXECUTABLE_PATH.");
-            }
-
-            using var countStream = new MemoryStream(pdfBytes, writable: false);
-            var pageCount = Conversion.GetPageCount(countStream, leaveOpen: true);
-            if (pageCount == 0)
-            {
-                throw new InvalidDataException("PDF không có trang để nhận dạng.");
-            }
-
-            if (pageCount > MaxOcrPages)
-            {
-                throw new InvalidDataException($"CV dạng scan chỉ hỗ trợ tối đa {MaxOcrPages} trang để nhận dạng OCR.");
-            }
-
-            var temporaryDirectory = Path.Combine(
-                Path.GetTempPath(),
-                "CareerConnect",
-                "ResumeOcr",
-                Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(temporaryDirectory);
-
+                throw new InvalidDataException("CV dạng ảnh cần Tesseract OCR trên máy chủ. Hãy thử PDF có lớp chữ hoặc DOCX.");
+            var directory = Path.Combine(Path.GetTempPath(), "CareerConnect", "ResumeOcr", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
             try
             {
-                using var pdfStream = new MemoryStream(pdfBytes, writable: false);
-                // Higher resolution helps Tesseract recognize Vietnamese tone marks
-                // in small text on scanned CVs.
-                var renderOptions = new RenderOptions(Dpi: 450, Grayscale: true);
-                var pageTexts = new List<string>(pageCount);
-                var pageIndex = 0;
-
-                foreach (var bitmap in Conversion.ToImages(
-                    pdfStream,
-                    Enumerable.Range(0, pageCount),
-                    leaveOpen: true,
-                    options: renderOptions))
+                var imagePath = Path.Combine(directory, "page.png");
+                await File.WriteAllBytesAsync(imagePath, image, ct);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                try
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    using (bitmap)
-                    {
-                        var imagePath = Path.Combine(temporaryDirectory, $"page-{pageIndex}.png");
-                        var outputBasePath = Path.Combine(temporaryDirectory, $"page-{pageIndex}-ocr");
-                        using (var imageData = bitmap.Encode(SKEncodedImageFormat.Png, 100))
-                        await using (var imageStream = File.Create(imagePath))
-                        {
-                            imageData.SaveTo(imageStream);
-                        }
-
-                        pageTexts.Add(await RunTesseractAsync(
-                            imagePath,
-                            outputBasePath,
-                            cancellationToken));
-                    }
-
-                    pageIndex++;
+                    return await RunTesseractAsync(imagePath, Path.Combine(directory, "result"), timeout.Token);
                 }
-
-                return string.Join("\n", pageTexts);
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new InvalidDataException("Trang CV mất quá nhiều thời gian để nhận dạng. Hãy thử PDF có lớp chữ hoặc DOCX.");
+                }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                throw new InvalidDataException("Máy chủ chưa chạy được Tesseract OCR. Hãy thử PDF có lớp chữ hoặc DOCX.");
             }
             finally
             {
-                try
-                {
-                    Directory.Delete(temporaryDirectory, recursive: true);
-                }
-                catch (IOException)
-                {
-                    // Best-effort cleanup; temporary OCR files are isolated per request.
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    // Best-effort cleanup; temporary OCR files are isolated per request.
-                }
+                try { Directory.Delete(directory, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -550,18 +564,71 @@ namespace CareerConnect.Infrastructure.Ai
                 : string.Empty;
         }
 
-        private static string ExtractDocxText(Stream stream)
+        private static async Task<DocumentContent> ReadDocxAsync(Stream stream, CancellationToken ct)
         {
-            stream.Position = 0;
+            if (stream.CanSeek) stream.Position = 0;
             using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-            var documentEntry = archive.GetEntry("word/document.xml")
+            const long limit = 32 * 1024 * 1024;
+            if (archive.Entries.Count > 2000 || archive.Entries.Any(item => item.Length > limit)
+                || archive.Entries.Sum(item => item.Length) > limit)
+                throw new InvalidDataException("Nội dung DOCX vượt giới hạn.");
+            var entry = archive.GetEntry("word/document.xml")
                 ?? throw new InvalidDataException("Không tìm thấy nội dung văn bản trong file DOCX.");
-            using var documentStream = documentEntry.Open();
-            var document = XDocument.Load(documentStream);
-            var paragraphs = document.Descendants(WordNamespace + "p")
-                .Select(paragraph => string.Concat(paragraph.Descendants(WordNamespace + "t").Select(text => text.Value)).Trim())
-                .Where(paragraph => paragraph.Length > 0);
-            return string.Join("\n", paragraphs);
+            using var reader = XmlReader.Create(entry.Open(), new XmlReaderSettings
+            {
+                CloseInput = true, DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 2_000_000
+            });
+            var doc = XDocument.Load(reader);
+            var paragraphs = doc.Descendants(WordNamespace + "p")
+                .Select(paragraph => string.Concat(paragraph.Descendants(WordNamespace + "t").Select(text => text.Value)));
+            var text = string.Join("\n", paragraphs.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var needsOcr = NormalizeText(text).Length < 40;
+            var collector = new PortraitCollector();
+            var pages = new List<string> { text };
+            var media = archive.Entries.Where(item => item.FullName.StartsWith("word/media/", StringComparison.Ordinal)
+                && new[] { ".png", ".jpg", ".jpeg", ".webp" }.Contains(Path.GetExtension(item.Name).ToLowerInvariant())).ToArray();
+            if (media.Length > 8) throw new InvalidDataException("CV chỉ hỗ trợ tối đa 8 ảnh nhúng.");
+            foreach (var image in media)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (image.Length > 5 * 1024 * 1024) { collector.NoteUnreadableImage(); continue; }
+                await using var content = image.Open();
+                var bytes = await ReadAllBytesAsync(content, ct);
+                byte[] normalized;
+                try { normalized = ResumePortraitImages.Normalize(bytes, 2200); }
+                catch (InvalidDataException) { collector.NoteUnreadableImage(); continue; }
+                collector.Add(normalized, ct);
+                if (needsOcr) pages.Add(await RecognizeImageAsync(normalized, ct));
+            }
+            return collector.Complete(string.Join("\n", pages), needsOcr && media.Length > 0 ? "DOCX + Tesseract OCR" : "DOCX text extraction");
+        }
+
+        private sealed record DocumentContent(string Text, string Method, byte[]? Portrait, string[] Warnings);
+
+        private sealed class PortraitCollector
+        {
+            private byte[]? _image;
+            private bool _ambiguous;
+
+            public void Add(byte[] normalizedImage, CancellationToken ct)
+            {
+                if (_ambiguous) return;
+                var match = FaceLocator.Locate(normalizedImage, ct);
+                if (match.FaceCount == 0) return;
+                if (match.FaceCount != 1 || match.PortraitImageBytes is not { } portrait
+                    || (_image is not null && !_image.AsSpan().SequenceEqual(portrait)))
+                {
+                    _ambiguous = true;
+                    return;
+                }
+                _image = portrait;
+            }
+
+            public void NoteUnreadableImage() => _ambiguous = true;
+
+            public DocumentContent Complete(string text, string method) => _ambiguous
+                ? new(text, method, null, ["Chưa xác định được một ảnh chân dung rõ ràng trong CV."])
+                : new(text, method, _image, []);
         }
 
         private async Task<List<ResumeSkill>> RecognizeSkillsAsync(string text, CancellationToken cancellationToken)
@@ -631,7 +698,7 @@ namespace CareerConnect.Infrastructure.Ai
             return Regex.IsMatch(text, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         }
 
-        private static string? ExtractSummarySection(string text)
+        internal static string? ExtractSummarySection(string text)
         {
             var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             for (var index = 0; index < lines.Length; index++)
@@ -688,6 +755,21 @@ namespace CareerConnect.Infrastructure.Ai
             return string.Join("\n", content);
         }
 
+        internal static IEnumerable<string> ReadListedSkills(string text)
+        {
+            var section = ExtractSectionContent(text, SkillHeadings, continueAcrossMatchingHeadings: true);
+            var entries = Regex.Matches(section, @"(?m)^[ \t]*(?:\d{1,2}[.)]|[•*-])[ \t]*(?<entry>[^\r\n]+(?:\r?\n(?![ \t]*(?:\d{1,2}[.)]|[•*-]|$))(?:[\p{Ll}]|(?<=&\n)[\p{Lu}])[^\r\n]*)*)");
+            foreach (Match entry in entries)
+            {
+                var line = NormalizeParagraph(entry.Groups["entry"].Value);
+                foreach (var skill in Regex.Split(line, @"[,;](?![^()]*\))"))
+                {
+                    var value = skill.Trim();
+                    if (value.Length is > 0 and <= 100) yield return value;
+                }
+            }
+        }
+
         private static IReadOnlyList<ResumeSectionItem> ExtractSectionEntries(string text, IEnumerable<string> headings)
         {
             var sectionText = ExtractSectionContent(text, headings);
@@ -729,7 +811,7 @@ namespace CareerConnect.Infrastructure.Ai
                 .ToArray();
         }
 
-        private static IReadOnlyList<ResumeSectionItem> ExtractLabeledWorkExperiences(string text)
+        internal static IReadOnlyList<ResumeSectionItem> ExtractLabeledWorkExperiences(string text)
         {
             var matches = ExperienceFieldPattern.Matches(text).Cast<Match>().ToArray();
             if (matches.Length == 0) return Array.Empty<ResumeSectionItem>();
@@ -825,13 +907,13 @@ namespace CareerConnect.Infrastructure.Ai
             return description.Length > 2400 ? description[..2400].TrimEnd() : description;
         }
 
-        private static IReadOnlyList<ResumeSectionItem> ExtractProjectEntries(string text)
+        internal static IReadOnlyList<ResumeSectionItem> ExtractProjectEntries(string text)
         {
             var section = ExtractSectionContent(text, ProjectHeadings);
             if (string.IsNullOrWhiteSpace(section)) return Array.Empty<ResumeSectionItem>();
 
             var projectHeaderPattern = new Regex(
-                @"(?im)^\s*(?<title>(?:ứng dụng|do an|đồ án|du an|dự án)\s+[^\r\n]+?)\s*\r?\n\s*\((?<code>[^)\r\n]{2,100})\)\s*[:：]\s*",
+                @"(?m)^[ \t]*(?<title>[\p{L}\p{N}][^\r\n():：]{1,160}?)[ \t]*(?:\r?\n[ \t]*)?\((?<code>[\p{L}\p{N}_.-]{2,100})\)[ \t]*[:：]\s*",
                 RegexOptions.CultureInvariant);
             var headers = projectHeaderPattern.Matches(section).Cast<Match>().ToArray();
             if (headers.Length == 0) return ExtractSectionEntries(text, ProjectHeadings);
@@ -855,7 +937,7 @@ namespace CareerConnect.Infrastructure.Ai
             return projects.Take(20).ToArray();
         }
 
-        private static IReadOnlyList<ResumeSectionItem> ExtractEducationEntries(string text)
+        internal static IReadOnlyList<ResumeSectionItem> ExtractEducationEntries(string text)
         {
             var section = ExtractSectionContent(text, EducationHeadings);
             if (string.IsNullOrWhiteSpace(section)) return Array.Empty<ResumeSectionItem>();
@@ -903,7 +985,7 @@ namespace CareerConnect.Infrastructure.Ai
                 {
                     var currentStudy = Regex.Match(
                         description,
-                        @"\b(?:hiện tại|hien tai|nay|present|current)\b",
+                        @"\b(?:hiện tại|hien tai|nay|present|current)\b(?!\s*[:：]\s*\d)",
                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                     if (currentStudy.Success) period = currentStudy.Value;
                 }

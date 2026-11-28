@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
-using System.Text;
+using static CareerConnect.Infrastructure.Persistence.VnpaySigning;
 using System.Text.Json;
 using CareerConnect.Application.Billing.Responses;
 using CareerConnect.Application.Billing.Services;
@@ -37,7 +37,13 @@ public sealed class CompanyBillingService : ICompanyBillingService
                 Price = package.Price,
                 DurationDays = package.DurationDays,
                 MemberLimit = package.MemberLimit,
-                JobPostLimit = package.JobPostLimit
+                JobPostLimit = package.JobPostLimit,
+                UpgradeDiscountPercent = package.UpgradeDiscountPercent,
+                PromotionName = package.PromotionName,
+                PromotionDiscountPercent = package.PromotionDiscountPercent,
+                PromotionStartsAt = package.PromotionStartsAt,
+                PromotionEndsAt = package.PromotionEndsAt,
+                PromotionIsActive = package.PromotionIsActive
             })
             .ToListAsync(cancellationToken);
     }
@@ -46,9 +52,10 @@ public sealed class CompanyBillingService : ICompanyBillingService
         Guid companyUserId,
         long packageId,
         string clientIpAddress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        decimal? expectedAmount = null)
     {
-        var company = await GetActiveCompanyForUserAsync(companyUserId, cancellationToken);
+        var company = await GetActiveCompanyForUserAsync(companyUserId, cancellationToken, requireOwner: true);
         var package = await _context.Packages
             .AsNoTracking()
             .FirstOrDefaultAsync(item => item.Id == packageId && item.IsActive, cancellationToken)
@@ -64,13 +71,47 @@ public sealed class CompanyBillingService : ICompanyBillingService
             throw new InvalidOperationException("Cấu hình gói dịch vụ không hợp lệ. Hãy kiểm tra giá, thời hạn và các hạn mức.");
         }
 
+        var now = DateTimeOffset.UtcNow;
+        var currentSubscription = await _context.CompanySubscriptions
+            .Include(item => item.Package)
+            .Where(item => item.CompanyId == company.Id
+                && item.Status == "ACTIVE"
+                && item.StartAt <= now
+                && item.EndAt > now)
+            .OrderByDescending(item => item.EndAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (currentSubscription is not null && package.Price <= currentSubscription.Package.Price)
+        {
+            throw new InvalidOperationException(
+                $"Doanh nghiệp đang sử dụng gói {currentSubscription.Package.Name}. Chỉ có thể nâng cấp lên gói có giá cao hơn.");
+        }
+
+        var promotionIsAvailable = package.PromotionIsActive
+            && package.PromotionDiscountPercent > 0
+            && package.PromotionStartsAt <= now
+            && package.PromotionEndsAt > now;
+        var discountPercent = (currentSubscription is null ? 0 : package.UpgradeDiscountPercent)
+            + (promotionIsAvailable ? package.PromotionDiscountPercent : 0);
+        var maximumDiscountForVnpay = (int)Math.Floor((package.Price - 5_000m) * 100m / package.Price);
+        discountPercent = Math.Min(discountPercent, Math.Clamp(maximumDiscountForVnpay, 0, 90));
+        var checkoutAmount = Math.Round(
+            package.Price * (100m - discountPercent) / 100m,
+            0,
+            MidpointRounding.AwayFromZero);
+        if (checkoutAmount < 5_000m)
+        {
+            throw new InvalidOperationException("Giá sau ưu đãi không thể thấp hơn mức thanh toán tối thiểu 5.000 VND của VNPay Sandbox.");
+        }
+        if (expectedAmount.HasValue && expectedAmount.Value != checkoutAmount)
+            throw new InvalidOperationException("Giá gói đã thay đổi. Hãy tải lại giỏ hàng và kiểm tra tổng tiền.");
+
         var returnUrl = RequiredSetting("Vnpay:ReturnUrl");
         var tmnCode = RequiredSetting("Vnpay:TmnCode");
         var hashSecret = RequiredSetting("Vnpay:HashSecret");
         var paymentUrl = _configuration["Vnpay:PaymentUrl"]
             ?? "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html";
 
-        var now = DateTimeOffset.UtcNow;
         var transactionRef = $"CC{now:yyyyMMddHHmmss}{RandomNumberGenerator.GetInt32(100000, 999999)}";
         var subscription = new CompanySubscription
         {
@@ -87,7 +128,7 @@ public sealed class CompanyBillingService : ICompanyBillingService
             Subscription = subscription,
             Provider = VnpayProvider,
             TransactionRef = transactionRef,
-            Amount = package.Price,
+            Amount = checkoutAmount,
             Currency = "VND",
             Status = "PENDING",
             CreatedAt = now
@@ -107,7 +148,7 @@ public sealed class CompanyBillingService : ICompanyBillingService
             ["vnp_Version"] = "2.1.0",
             ["vnp_Command"] = "pay",
             ["vnp_TmnCode"] = tmnCode,
-            ["vnp_Amount"] = decimal.ToInt64(package.Price * 100m).ToString(CultureInfo.InvariantCulture),
+            ["vnp_Amount"] = decimal.ToInt64(checkoutAmount * 100m).ToString(CultureInfo.InvariantCulture),
             ["vnp_CurrCode"] = "VND",
             ["vnp_TxnRef"] = transactionRef,
             ["vnp_OrderInfo"] = $"CareerConnect package {package.Id}",
@@ -160,13 +201,26 @@ public sealed class CompanyBillingService : ICompanyBillingService
             return IpN("99", "Invalid payment data");
         }
 
+        var companyId = await _context.PaymentTransactions.AsNoTracking()
+            .Where(item => item.TransactionRef == transactionRef && item.Provider == VnpayProvider)
+            .Select(item => (long?)item.CompanyId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (companyId is null) return IpN("01", "Order not found");
+
+        await using var databaseTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize callbacks for both the same payment and different checkouts of one company.
+        // An advisory lock avoids locking the company row, which job publication also references.
+        // Read the payment only after acquiring the lock: an earlier callback may have committed
+        // while this request was waiting. PostgreSQL releases this lock on commit/rollback.
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock({companyId.Value})", cancellationToken);
         var payment = await _context.PaymentTransactions
             .Include(item => item.Subscription)
                 .ThenInclude(subscription => subscription!.Package)
             .FirstOrDefaultAsync(item => item.TransactionRef == transactionRef && item.Provider == VnpayProvider, cancellationToken);
 
         if (payment is null) return IpN("01", "Order not found");
-        if (payment.Status == "SUCCESS") return IpN("02", "Order already confirmed");
+        if (payment.Status != "PENDING") return IpN("02", "Order already confirmed");
 
         var expectedAmount = decimal.ToInt64(payment.Amount * 100m);
         if (returnedAmount != expectedAmount) return IpN("04", "Invalid amount");
@@ -180,22 +234,41 @@ public sealed class CompanyBillingService : ICompanyBillingService
                 && pair.Key is not "vnp_SecureHash" and not "vnp_SecureHashType")
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
 
-        await using var databaseTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         if (responseCode == "00" && transactionStatus == "00")
         {
-            var previousEnd = await _context.CompanySubscriptions
-                .Where(subscription => subscription.CompanyId == payment.CompanyId
-                    && subscription.Status == "ACTIVE"
-                    && subscription.EndAt > now)
-                .MaxAsync(subscription => (DateTimeOffset?)subscription.EndAt, cancellationToken);
-            var startsAt = previousEnd.HasValue && previousEnd.Value > now ? previousEnd.Value : now;
+            // Lock and reread current quotas before carrying them over. A concurrent job post
+            // may debit a subscription; its committed debit must not be added back on upgrade.
+            var activeSubscriptions = await _context.CompanySubscriptions
+                .FromSqlInterpolated($"""
+                    SELECT * FROM company_subscriptions
+                    WHERE "CompanyId" = {payment.CompanyId} AND "Status" = 'ACTIVE'
+                        AND "StartAt" <= {now} AND "EndAt" > {now}
+                    ORDER BY "Id" FOR UPDATE
+                    """)
+                .ToListAsync(cancellationToken);
+            var previousEnd = activeSubscriptions
+                .Where(subscription => subscription.EndAt.HasValue)
+                .Select(subscription => subscription.EndAt!.Value)
+                .DefaultIfEmpty(now)
+                .Max();
+            var previousQuotaIsUnlimited = activeSubscriptions.Any(subscription => subscription.RemainingJobPosts is null);
+            var previousRemainingPosts = activeSubscriptions.Sum(subscription => (long)(subscription.RemainingJobPosts ?? 0));
+            foreach (var activeSubscription in activeSubscriptions)
+            {
+                activeSubscription.Status = "UPGRADED";
+                activeSubscription.UpdatedAt = now;
+            }
+
+            var startsAt = now;
             var package = payment.Subscription.Package;
 
             payment.Status = "SUCCESS";
             payment.Subscription.Status = "ACTIVE";
             payment.Subscription.StartAt = startsAt;
-            payment.Subscription.EndAt = startsAt.AddDays(package.DurationDays);
-            payment.Subscription.RemainingJobPosts = package.JobPostLimit;
+            payment.Subscription.EndAt = Max(startsAt.AddDays(package.DurationDays), previousEnd);
+            payment.Subscription.RemainingJobPosts = package.JobPostLimit is null || previousQuotaIsUnlimited
+                ? null
+                : checked((int)Math.Min(int.MaxValue, previousRemainingPosts + package.JobPostLimit.Value));
             payment.Subscription.UpdatedAt = now;
             payment.CompletedAt = now;
             payment.ProviderTransactionNo = fields.GetValueOrDefault("vnp_TransactionNo");
@@ -233,6 +306,7 @@ public sealed class CompanyBillingService : ICompanyBillingService
             .OrderByDescending(subscription => subscription.EndAt)
             .Select(subscription => new CompanySubscriptionDto
             {
+                PackagePrice = subscription.Package.Price,
                 PackageName = subscription.Package.Name,
                 Status = subscription.Status,
                 StartAt = subscription.StartAt,
@@ -243,36 +317,57 @@ public sealed class CompanyBillingService : ICompanyBillingService
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    public async Task<CompanyPaymentHistoryDto> GetPaymentHistoryAsync(
+        Guid companyUserId, string? status, int page, CancellationToken cancellationToken)
+    {
+        const int pageSize = 20;
+        var company = await GetActiveCompanyForUserAsync(companyUserId, cancellationToken, requireOwner: true);
+        var query = _context.PaymentTransactions.AsNoTracking()
+            .Where(payment => payment.CompanyId == company.Id && payment.Provider == VnpayProvider);
+        if (status is not null) query = query.Where(payment => payment.Status == status);
+        var totalCount = await query.CountAsync(cancellationToken);
+        var rows = await PaymentDetails(query.OrderByDescending(payment => payment.CreatedAt)
+                .ThenByDescending(payment => payment.TransactionRef).Skip((page - 1) * pageSize).Take(pageSize))
+            .ToListAsync(cancellationToken);
+        return new CompanyPaymentHistoryDto(company.CompanyName, company.TaxCode, rows, totalCount);
+    }
+
     public async Task<CompanyPaymentStatusDto?> GetPaymentStatusAsync(
         Guid companyUserId,
         string transactionRef,
         CancellationToken cancellationToken = default)
     {
-        var company = await GetActiveCompanyForUserAsync(companyUserId, cancellationToken);
-        return await _context.PaymentTransactions
+        var company = await GetActiveCompanyForUserAsync(companyUserId, cancellationToken, requireOwner: true);
+        var query = _context.PaymentTransactions
             .AsNoTracking()
             .Where(payment => payment.CompanyId == company.Id && payment.TransactionRef == transactionRef)
-            .OrderByDescending(payment => payment.CreatedAt)
-            .Select(payment => new CompanyPaymentStatusDto
-            {
-                TransactionRef = payment.TransactionRef,
-                Status = payment.Status,
-                Amount = payment.Amount,
-                PackageName = payment.Subscription == null ? "Gói dịch vụ" : payment.Subscription.Package.Name,
-                CreatedAt = payment.CreatedAt,
-                CompletedAt = payment.CompletedAt
-            })
-            .FirstOrDefaultAsync(cancellationToken);
+            .OrderByDescending(payment => payment.CreatedAt);
+        return await PaymentDetails(query).FirstOrDefaultAsync(cancellationToken);
     }
 
-    private async Task<CompanyProfile> GetActiveCompanyForUserAsync(Guid userId, CancellationToken cancellationToken)
+    private static IQueryable<CompanyPaymentStatusDto> PaymentDetails(IQueryable<PaymentTransaction> payments)
+        => payments.Select(payment => new CompanyPaymentStatusDto
+        {
+            TransactionRef = payment.TransactionRef,
+            Status = payment.Status,
+            Amount = payment.Amount,
+            Currency = payment.Currency,
+            ProviderTransactionNo = payment.ProviderTransactionNo,
+            PackageName = payment.Subscription == null ? "Gói dịch vụ" : payment.Subscription.Package.Name,
+            CreatedAt = payment.CreatedAt,
+            CompletedAt = payment.CompletedAt
+        });
+
+    private async Task<CompanyProfile> GetActiveCompanyForUserAsync(Guid userId, CancellationToken cancellationToken, bool requireOwner = false)
     {
         var member = await _context.CompanyMembers
             .Include(item => item.CompanyProfile)
-            .FirstOrDefaultAsync(item => item.UserId == userId && item.Status == "ACTIVE", cancellationToken);
+            .ForEmployerProfile(userId)
+            .FirstOrDefaultAsync(item => item.Status == "ACTIVE", cancellationToken);
 
         if (member is null) throw new InvalidOperationException("Tài khoản chưa được liên kết với doanh nghiệp đang hoạt động.");
         if (member.CompanyProfile.Status != "ACTIVE") throw new InvalidOperationException("Doanh nghiệp cần hoàn tất xác minh trước khi sử dụng gói dịch vụ.");
+        if (requireOwner && member.MemberRole != "OWNER") throw new UnauthorizedAccessException("Chỉ chủ doanh nghiệp được quản lý thanh toán.");
         return member.CompanyProfile;
     }
 
@@ -286,56 +381,13 @@ public sealed class CompanyBillingService : ICompanyBillingService
         return value;
     }
 
-    private static string BuildCanonicalData(IEnumerable<KeyValuePair<string, string>> fields)
-    {
-        return string.Join("&", fields
-            .Where(pair => !string.IsNullOrEmpty(pair.Value))
-            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => $"{WebUtility.UrlEncode(pair.Key)}={WebUtility.UrlEncode(pair.Value)}"));
-    }
-
-    private static string ComputeHmacSha512(string secret, string data)
-    {
-        var keyBytes = Encoding.UTF8.GetBytes(secret);
-        var dataBytes = Encoding.UTF8.GetBytes(data);
-        return Convert.ToHexString(HMACSHA512.HashData(keyBytes, dataBytes)).ToLowerInvariant();
-    }
-
-    private static bool FixedTimeHexEquals(string expected, string actual)
-    {
-        try
-        {
-            var expectedBytes = Convert.FromHexString(expected);
-            var actualBytes = Convert.FromHexString(actual);
-            return expectedBytes.Length == actualBytes.Length
-                && CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
-
-    private static string NormalizeIpAddress(string value)
-    {
-        if (IPAddress.TryParse(value, out var address))
-        {
-            return address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
-        }
-        return "127.0.0.1";
-    }
-
     private static string AddTransactionRef(string returnUrl, string transactionRef)
     {
         var separator = returnUrl.Contains('?', StringComparison.Ordinal) ? "&" : "?";
         return $"{returnUrl}{separator}transactionRef={WebUtility.UrlEncode(transactionRef)}";
     }
 
-    private static DateTime ConvertToVietnamTime(DateTimeOffset instant)
-    {
-        var zoneId = OperatingSystem.IsWindows() ? "SE Asia Standard Time" : "Asia/Ho_Chi_Minh";
-        return TimeZoneInfo.ConvertTime(instant, TimeZoneInfo.FindSystemTimeZoneById(zoneId)).DateTime;
-    }
+    private static DateTimeOffset Max(DateTimeOffset left, DateTimeOffset right) => left >= right ? left : right;
 
     private static VnpayIpnResponseDto IpN(string code, string message) => new() { RspCode = code, Message = message };
 }

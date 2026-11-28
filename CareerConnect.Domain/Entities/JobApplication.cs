@@ -13,6 +13,7 @@ public sealed class JobApplication
     public long? InvitationId { get; set; }
     public string SourceType { get; set; } = "CANDIDATE_APPLY";
     public string? CoverLetter { get; set; }
+    public string[] EmployerLabels { get; set; } = [];
     public string Status { get; set; } = "RECEIVED";
     public DateTimeOffset AppliedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;

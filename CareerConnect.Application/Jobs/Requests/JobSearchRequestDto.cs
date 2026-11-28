@@ -11,6 +11,7 @@ namespace CareerConnect.Application.Jobs.Requests
         public decimal? SalaryMin { get; set; }
         public decimal? SalaryMax { get; set; }
         public long? CategoryId { get; set; }
+        public long? CompanyId { get; set; }
         public int Page { get; set; } = 1;
         public int PageSize { get; set; } = 12;
     }

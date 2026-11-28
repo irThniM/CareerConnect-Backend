@@ -9,7 +9,8 @@ public enum ApplicationWorkflowError
     ApplicationNotFound,
     EmployerAccessDenied,
     InvalidStatus,
-    CoverLetterTooLong
+    CoverLetterTooLong,
+    ResumeChanged
 }
 
 public sealed class ApplicationWorkflowException : Exception

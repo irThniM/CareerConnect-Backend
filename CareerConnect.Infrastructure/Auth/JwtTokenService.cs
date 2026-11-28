@@ -1,4 +1,5 @@
 ﻿using CareerConnect.Domain.Entities;
+using CareerConnect.Domain.Enums;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using System;
@@ -19,6 +20,11 @@ namespace CareerConnect.Infrastructure.Auth
 
         public string GenerateToken(User user)
         {
+            if (user.Status != UserStatus.Active)
+            {
+                throw new UnauthorizedAccessException("Tài khoản không còn hoạt động. Vui lòng liên hệ quản trị viên.");
+            }
+
             var jwtKey = _configuration["JwtSettings:Key"];
             var issuer = _configuration["JwtSettings:Issuer"];
             var audience = _configuration["JwtSettings:Audience"];

@@ -4,4 +4,5 @@ namespace CareerConnect.Application.Applications.Requests;
 public sealed class SubmitApplicationRequestDto
 {
     public string? CoverLetter { get; set; }
+    public long? InvitationId { get; set; }
 }

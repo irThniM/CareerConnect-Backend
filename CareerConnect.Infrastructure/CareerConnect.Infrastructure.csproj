@@ -17,6 +17,7 @@
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="PDFtoImage" Version="5.4.0" />
     <PackageReference Include="Pgvector.EntityFrameworkCore" Version="0.2.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.31.1" />
 
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.22.0" />
   </ItemGroup>
@@ -34,6 +35,13 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Ai\Models\careerconnect-embedding.json" LogicalName="CareerConnect.EmbeddingModel" />
+    <None Update="Ai\ResumeImport\Models\face_detection_yunet_2026may.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="Models\YuNet\face_detection_yunet_2026may.onnx" />
+    <None Update="Ai\ResumeImport\Models\LICENSE.YuNet.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="Models\YuNet\LICENSE.YuNet.txt" />
+    <None Update="Ai\ResumeImport\Models\README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="Models\YuNet\README.md" />
   </ItemGroup>
 
 </Project>

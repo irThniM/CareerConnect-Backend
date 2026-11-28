@@ -9,11 +9,13 @@ public interface ICompanyBillingService
         Guid companyUserId,
         long packageId,
         string clientIpAddress,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        decimal? expectedAmount = null);
     Task<VnpayIpnResponseDto> ProcessSandboxIpnAsync(
         IReadOnlyDictionary<string, string> fields,
         CancellationToken cancellationToken = default);
     Task<CompanySubscriptionDto?> GetCurrentSubscriptionAsync(Guid companyUserId, CancellationToken cancellationToken = default);
+    Task<CompanyPaymentHistoryDto> GetPaymentHistoryAsync(Guid companyUserId, string? status, int page, CancellationToken cancellationToken);
     Task<CompanyPaymentStatusDto?> GetPaymentStatusAsync(
         Guid companyUserId,
         string transactionRef,

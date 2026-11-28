@@ -1,0 +1,8 @@
+{
+  "featureVersion": 1,
+  "datasetSha256": "7246211578636167e968d23ea5885ade6674aab4b39fc51f7cf9c196cdaf6cc1",
+  "weights": {
+    "skillCoverage": 2.541058105717243,
+    "titleOverlap": 1.5739295009675538
+  }
+}

@@ -9,6 +9,7 @@ public string Email { get; set; } = string.Empty;
         public string PhoneNumber { get; set; } = string.Empty;
         public string JobTitle { get; set; } = string.Empty;
         public string CompanyName { get; set; } = string.Empty;
+        public long? JoinCompanyId { get; set; }
         public string TaxCode { get; set; } = string.Empty;
         public string? TaxStatus { get; set; }
 

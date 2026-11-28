@@ -1,0 +1,43 @@
+{
+  "source": "Synthetic CareerConnect profiles and illustrative judgments authored for a pilot experiment",
+  "profiles": [
+    {"id":"p01","title":"Lập trình viên Backend .NET","skills":["C#","ASP.NET Core","SQL Server","Docker"],"evidence":"Built REST APIs and deployed a .NET service"},
+    {"id":"p02","title":"Chuyên viên hỗ trợ ứng dụng","skills":["C#","SQL Server","Docker","REST API","ASP.NET Core"],"evidence":"Maintains application deployments and wrote one internal endpoint"},
+    {"id":"p03","title":"Lập trình viên Backend .NET","skills":["C#","Git"],"evidence":"Built a small console app and is learning web APIs"},
+    {"id":"p04","title":"Lập trình viên Backend Java","skills":["Java","Spring","Docker","REST API"],"evidence":"Maintains a production Java API"},
+    {"id":"p05","title":"Kỹ sư kiểm thử phần mềm","skills":["Test case","Postman","SQL","Playwright"],"evidence":"Owns API regression tests and test design"},
+    {"id":"p06","title":"Chuyên viên hỗ trợ ứng dụng","skills":["Test case","Postman","SQL","Playwright"],"evidence":"Ran documented checks while supporting a help desk"},
+    {"id":"p07","title":"Kỹ sư kiểm thử tự động","skills":["Playwright","JavaScript","Test case"],"evidence":"Automated browser regression tests"},
+    {"id":"p08","title":"Kỹ sư kiểm thử phần mềm","skills":["Test case","Git"],"evidence":"Wrote manual tests and has limited API experience"},
+    {"id":"p09","title":"Chuyên viên phân tích dữ liệu","skills":["SQL","Python","Power BI","Excel"],"evidence":"Owns data quality checks and operational dashboards"},
+    {"id":"p10","title":"Chuyên viên kế toán","skills":["SQL","Excel","Power BI"],"evidence":"Built finance dashboards and reconciled accounts"},
+    {"id":"p11","title":"Kỹ sư dữ liệu","skills":["SQL","Python","Docker","ETL"],"evidence":"Built data ingestion pipelines"},
+    {"id":"p12","title":"Chuyên viên phân tích dữ liệu","skills":["Excel","Thống kê"],"evidence":"Completed an introductory reporting project"},
+    {"id":"p13","title":"Chuyên viên tuyển dụng nội bộ","skills":["Sourcing","Phỏng vấn","ATS","Excel"],"evidence":"Owned shortlisting and interviews for several positions"},
+    {"id":"p14","title":"Trợ lý nhân sự","skills":["Sourcing","Phỏng vấn","ATS","Excel"],"evidence":"Coordinated interviews and maintained applicant records"},
+    {"id":"p15","title":"Chuyên viên nhân sự","skills":["Excel","Onboarding","ATS"],"evidence":"Specializes in employee onboarding"},
+    {"id":"p16","title":"Chuyên viên tuyển dụng nội bộ","skills":["Sourcing"],"evidence":"Sources junior candidates and shadows interview panels"},
+    {"id":"p17","title":"Chuyên viên marketing nội dung","skills":["SEO","Viết nội dung","Analytics","CMS"],"evidence":"Runs editorial calendars and measures traffic"},
+    {"id":"p18","title":"Chuyên viên truyền thông nội bộ","skills":["SEO","Viết nội dung","Analytics","CMS"],"evidence":"Manages newsletters and has a basic SEO side project"},
+    {"id":"p19","title":"Chuyên viên marketing hiệu suất","skills":["Analytics","Google Ads","Excel"],"evidence":"Runs paid search campaigns and tracks conversions"},
+    {"id":"p20","title":"Chuyên viên marketing nội dung","skills":["Viết nội dung","Canva"],"evidence":"Writes short posts for social media"}
+  ],
+  "jobs": [
+    {"id":"dotnet-api","title":"Lập trình viên Backend .NET","skills":["C#","ASP.NET Core","SQL Server"],"summary":"Own .NET API endpoints and data access","judgments":{"p01":2,"p02":1,"p03":0,"p04":1,"p05":0,"p06":0,"p09":0,"p11":0,"p13":0,"p17":0}},
+    {"id":"dotnet-integration","title":"Lập trình viên tích hợp .NET","skills":["C#","SQL Server","REST API","Docker"],"summary":"Integrate services and troubleshoot deployments","judgments":{"p01":2,"p02":2,"p03":0,"p04":1,"p06":0,"p08":0,"p10":0,"p11":1,"p14":0,"p19":0}},
+    {"id":"dotnet-web","title":"Lập trình viên Backend .NET Web","skills":["C#","ASP.NET Core","SQL Server","Docker"],"summary":"Implement and ship APIs in a production .NET service","judgments":{"p01":2,"p02":1,"p03":0,"p04":1,"p06":0,"p08":0,"p10":0,"p11":0,"p15":0,"p20":0}},
+    {"id":"qa-regression","title":"Kỹ sư kiểm thử phần mềm","skills":["Test case","Postman","SQL"],"summary":"Design and own software regression tests","judgments":{"p01":0,"p02":0,"p05":2,"p06":1,"p07":1,"p08":1,"p09":0,"p11":0,"p13":0,"p17":0}},
+    {"id":"qa-browser","title":"Kỹ sư kiểm thử tự động","skills":["Playwright","JavaScript","Test case"],"summary":"Build and maintain end-to-end browser tests","judgments":{"p01":0,"p04":0,"p05":1,"p06":0,"p07":2,"p08":1,"p09":0,"p12":0,"p14":0,"p18":0}},
+    {"id":"qa-api","title":"Kỹ sư kiểm thử API","skills":["Test case","Postman","SQL","Playwright"],"summary":"Maintain API regression coverage and test data","judgments":{"p02":0,"p04":0,"p05":2,"p06":1,"p07":1,"p08":1,"p09":0,"p11":0,"p15":0,"p20":0}},
+    {"id":"data-bi","title":"Chuyên viên phân tích dữ liệu","skills":["SQL","Power BI","Excel"],"summary":"Build business dashboards and validate data","judgments":{"p01":0,"p05":0,"p07":0,"p09":2,"p10":2,"p11":1,"p12":1,"p13":0,"p17":0,"p19":0}},
+    {"id":"data-pipeline","title":"Kỹ sư dữ liệu","skills":["SQL","Python","ETL"],"summary":"Develop ingestion and transformation pipelines","judgments":{"p01":0,"p04":0,"p05":0,"p09":1,"p10":0,"p11":2,"p12":0,"p16":0,"p18":0,"p19":0}},
+    {"id":"data-operations","title":"Chuyên viên phân tích dữ liệu vận hành","skills":["SQL","Python","Power BI","Excel"],"summary":"Own metrics, reporting and data quality for operations","judgments":{"p02":0,"p05":0,"p08":0,"p09":2,"p10":1,"p11":1,"p12":1,"p13":0,"p17":0,"p20":0}},
+    {"id":"hr-recruiting","title":"Chuyên viên tuyển dụng nội bộ","skills":["Sourcing","Phỏng vấn","ATS"],"summary":"Own sourcing, screening and interview rounds","judgments":{"p01":0,"p05":0,"p09":0,"p10":0,"p13":2,"p14":1,"p15":0,"p16":1,"p17":0,"p20":0}},
+    {"id":"hr-onboarding","title":"Chuyên viên nhân sự","skills":["Onboarding","Excel","ATS"],"summary":"Coordinate new hire onboarding and HR operations","judgments":{"p03":0,"p05":0,"p09":0,"p10":1,"p13":1,"p14":1,"p15":2,"p16":0,"p18":0,"p19":0}},
+    {"id":"hr-talent","title":"Chuyên viên tuyển dụng","skills":["Sourcing","Phỏng vấn","ATS","Excel"],"summary":"Run a sourcing and interview pipeline with weekly reporting","judgments":{"p02":0,"p06":0,"p10":0,"p12":0,"p13":2,"p14":1,"p15":1,"p16":1,"p18":0,"p20":0}},
+    {"id":"marketing-editorial","title":"Chuyên viên marketing nội dung","skills":["Viết nội dung","SEO","CMS"],"summary":"Own editorial planning and organic search content","judgments":{"p02":0,"p06":0,"p09":0,"p10":0,"p13":0,"p15":0,"p17":2,"p18":1,"p19":0,"p20":1}},
+    {"id":"marketing-paid","title":"Chuyên viên marketing hiệu suất","skills":["Analytics","Google Ads","Excel"],"summary":"Own paid search performance and conversion tracking","judgments":{"p04":0,"p06":0,"p09":1,"p10":0,"p13":0,"p16":0,"p17":1,"p18":0,"p19":2,"p20":0}},
+    {"id":"marketing-seo","title":"Chuyên viên marketing nội dung SEO","skills":["SEO","Viết nội dung","CMS","Analytics"],"summary":"Manage SEO briefs and report organic performance","judgments":{"p02":0,"p07":0,"p09":0,"p10":0,"p14":0,"p16":0,"p17":2,"p18":1,"p19":1,"p20":1}}
+  ],
+  "testJobIds": ["dotnet-web","qa-api","data-operations","hr-talent","marketing-seo"]
+}
