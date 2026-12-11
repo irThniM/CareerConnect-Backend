@@ -186,6 +186,13 @@ internal static class JobPublicationChecks
             var outsideRange = await service.SearchPublicJobsAsync(new JobSearchRequestDto { Page = int.MaxValue, PageSize = 50 });
             Check(outsideRange.Page == int.MaxValue && outsideRange.Items.Count == 0 && database.ReadSql.Count == 4,
                 "An out-of-range page returns its count without issuing a wrapped SQL offset.");
+
+            await service.SearchPublicJobsAsync(new JobSearchRequestDto { Keyword = "Power BI" });
+            Check(database.ReadSql.Skip(4).Count() == 2 && database.ReadSql.Skip(4).All(sql =>
+                    sql.Contains("EXISTS", StringComparison.Ordinal) && sql.Contains("job_required_skills", StringComparison.Ordinal)
+                    && sql.Contains("ILIKE", StringComparison.Ordinal))
+                && database.ReadParameters.Contains("%Power BI%"),
+                "Keyword search checks catalog skills in both the count and page queries.");
         }
 
         var userId = Guid.NewGuid();

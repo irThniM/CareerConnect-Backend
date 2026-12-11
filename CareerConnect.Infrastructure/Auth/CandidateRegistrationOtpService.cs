@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
+using CareerConnect.Application.Auth;
 using CareerConnect.Application.Auth.Exceptions;
 using CareerConnect.Application.Auth.Requests;
 using CareerConnect.Application.Auth.Responses;
@@ -30,8 +31,10 @@ public sealed class CandidateRegistrationOtpService(
     public async Task<CandidateOtpResponseDto> StartAsync(RegisterCandidateRequestDto request)
     {
         var email = ValidateEmail(request.Email);
-        if (string.IsNullOrWhiteSpace(request.FullName) || string.IsNullOrWhiteSpace(request.Password))
-            throw new CandidateOtpException("Vui lòng nhập họ tên và mật khẩu.");
+        if (string.IsNullOrWhiteSpace(request.FullName))
+            throw new CandidateOtpException("Vui lòng nhập họ tên.");
+        if (!NewPasswordPolicy.IsValid(request.Password))
+            throw new CandidateOtpException(NewPasswordPolicy.ErrorMessage);
 
         var registration = new RegisterCandidateRequestDto
         {

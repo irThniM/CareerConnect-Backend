@@ -35,6 +35,8 @@ See [how matching works](docs/MATCHING-EXPLANATION.md) and
 dotnet run --project CareerConnect.Api
 ```
 
+Demo postings renew automatically in the Development environment. A hosted demo can opt in with `DemoJobs__AutoRenew=true`. Only postings under companies marked as demo are eligible.
+
 ## Database migrations
 
 Run Entity Framework commands with `CareerConnect.Api` as the startup project and `CareerConnect.Infrastructure` as the migrations project. The database context is `AppDbContext`.

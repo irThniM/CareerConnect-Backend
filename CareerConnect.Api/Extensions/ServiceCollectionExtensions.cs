@@ -20,7 +20,9 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 
 namespace CareerConnect.Api.Extensions
 {
@@ -89,6 +91,17 @@ namespace CareerConnect.Api.Extensions
             services.AddScoped<ICompanyBillingService, CompanyBillingService>();
             services.AddScoped<CandidateAiAnalysisService>();
             services.AddScoped<CandidateAiBilling>();
+            services.AddHttpClient<VnpayTransactionQuery>(client => client.Timeout = TimeSpan.FromSeconds(8))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            services.AddRateLimiter(options => options.AddPolicy("candidate-vnpay-reconcile", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.User.FindFirstValue("sub") ?? "unknown",
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 5,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    })));
             services.AddSingleton<ICandidateAiGenerator, CandidateAiGenerator>();
             services.AddHttpClient();
             services.AddScoped<IResumeStorageService, CloudinaryResumeStorageService>();

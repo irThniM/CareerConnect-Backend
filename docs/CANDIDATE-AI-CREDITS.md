@@ -10,7 +10,9 @@
 
 ## Phạm vi chức năng
 
-Mỗi tài khoản có một lượt dùng thử. Hai gói Sandbox sử dụng mức giá mẫu 15.000 ₫ cho 3 lượt và 40.000 ₫ cho 10 lượt. Giỏ hàng lưu trên trình duyệt theo tài khoản. Backend tính lại giá và lưu nội dung đơn. Lượt được cộng một lần sau khi IPN có chữ ký hợp lệ trả về giao dịch thành công. Trang quay về hiển thị kết quả tra từ backend.
+Mỗi tài khoản có một lượt dùng thử. Hai gói Sandbox sử dụng mức giá mẫu 15.000 ₫ cho 3 lượt và 40.000 ₫ cho 10 lượt. Giỏ hàng lưu trên trình duyệt theo tài khoản. Backend tính lại giá và lưu nội dung đơn. Lượt được cộng đúng một lần khi backend xác minh kết quả thành công có chữ ký hợp lệ từ IPN, URL quay lại hoặc QueryDR. Để đối soát đơn cũ bằng QueryDR, mở đơn trong **Lịch sử mua lượt** rồi bấm **Kiểm tra lại**.
+
+Đặt `Vnpay:PaymentUrl` theo URL Sandbox cấp cho merchant. Backend dùng cùng tên miền cho checkout và tra cứu QueryDR. Nếu merchant đã đổi, cần dùng cấu hình Sandbox gốc để tra cứu các đơn đã được tạo bằng merchant cũ.
 
 Backend lấy tối đa sáu kỹ năng được khai báo cho tin và đối chiếu với danh sách kỹ năng trong hồ sơ hiện tại. Mỗi kết quả ghi kỹ năng đã thấy hoặc chưa thấy trong hồ sơ và đính kèm đoạn bằng chứng. Nếu tin thiếu danh mục kỹ năng, báo cáo trích các yêu cầu để ứng viên tự đối chiếu. Hệ thống lọc thông tin liên hệ khỏi các đoạn trích trước khi lưu kết quả. Luồng xếp hạng việc làm dùng embedding riêng.
 

@@ -23,7 +23,6 @@ builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo { Title = "CareerConnect API", Version = "v1" });
 
-    // Cấu hình xịn: Loại Http, Scheme "bearer" -> Tự động thêm chữ Bearer vào Header
     c.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
     {
         Description = "Chỉ cần dán thẳng chuỗi Token của bạn vào đây (Hệ thống sẽ tự động thêm chữ Bearer phía trước).",
@@ -53,7 +52,7 @@ builder.Services.AddSwaggerGen(c =>
 // Gọi hàm mở rộng cấu hình Database & Auth Services ở đây
 builder.Services.AddDatabaseConfiguration(builder.Configuration);
 builder.Services.AddHostedService<LocalEmbeddingWorker>();
-if (builder.Configuration.GetValue("DemoJobs:AutoRenew", true))
+if (builder.Configuration.GetValue("DemoJobs:AutoRenew", builder.Environment.IsDevelopment()))
     builder.Services.AddHostedService<DemoJobRenewalWorker>();
 
 var app = builder.Build();
@@ -67,8 +66,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseRouting();
 app.UseCors("AllowReactApp");
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseHttpsRedirection();
 app.UseAuthorization();
 app.MapControllers();

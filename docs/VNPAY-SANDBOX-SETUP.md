@@ -41,4 +41,4 @@ dotnet user-secrets set "Cors:AllowedOrigins:0" "https://<frontend-domain>" --pr
 - Đăng ký với VNPay IPN URL công khai của backend: `https://<backend-domain>/api/company/billing/vnpay/ipn`. IPN phải trỏ tới backend; URL frontend không thể thay thế endpoint này.
 - Dùng domain backend ổn định. Quick Tunnel của Cloudflare có thể đổi URL sau khi chạy lại.
 
-Luồng sau khi cấu hình: doanh nghiệp chọn gói → backend tạo giao dịch `PENDING` → trình duyệt chuyển sang VNPay → IPN hợp lệ mới kích hoạt gói và cấp lượt đăng. Trang quay lại chỉ đọc trạng thái giao dịch, không tự xác nhận thanh toán.
+Doanh nghiệp chọn gói, backend tạo giao dịch `PENDING` và trình duyệt chuyển sang VNPay. Backend kích hoạt gói khi nhận IPN hợp lệ hoặc xác minh được chữ ký của kết quả thành công trên URL quay lại. Hai đường xác nhận cùng dùng giao dịch đã lưu để cấp lượt đăng đúng một lần.

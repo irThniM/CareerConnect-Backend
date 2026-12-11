@@ -13,10 +13,9 @@ public sealed record CandidateAiCartLine(string PackageId, int Quantity);
 public sealed record CandidateAiOrderView(string Reference, string Status, long Amount, int Credits, DateTimeOffset CreatedAt);
 public sealed record CandidateAiCheckout(string Reference, string CheckoutUrl);
 
-public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
+public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config, VnpayTransactionQuery transactionQuery)
 {
     public const string ReferencePrefix = "CAI";
-    private const string SandboxUrl = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html";
     public static IReadOnlyList<CandidateAiPackage> Packages { get; } =
         Array.AsReadOnly(new CandidateAiPackage[] { new("three", 3, 15000), new("ten", 10, 40000) });
 
@@ -33,6 +32,23 @@ public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
         db.CandidateAiOrders.Where(order => order.UserId == userId && order.Reference == reference)
             .Select(order => new CandidateAiOrderView(order.Reference, order.Status, order.Amount, order.Credits, order.CreatedAt))
             .SingleOrDefaultAsync(ct);
+
+    public async Task<(CandidateAiOrderView? Order, bool LookupUnavailable)> ReconcileAsync(
+        Guid userId, string reference, string serverIp, CancellationToken ct)
+    {
+        var order = await db.CandidateAiOrders.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.UserId == userId && item.Reference == reference, ct);
+        if (order is null) return (null, false);
+        if (order.Status != "PENDING")
+            return (new CandidateAiOrderView(order.Reference, order.Status, order.Amount, order.Credits, order.CreatedAt), false);
+
+        var result = await transactionQuery.GetStatusAsync(SandboxPaymentUrl(config["Vnpay:PaymentUrl"]), Required("Vnpay:TmnCode"),
+            Required("Vnpay:HashSecret"), order.Reference, order.Amount, order.CreatedAt, serverIp, ct);
+        if (result == VnpayQueryResult.Paid)
+            await CompletePendingOrderAsync(order, success: true, ct);
+
+        return (await GetOrderAsync(userId, reference, ct), result == VnpayQueryResult.Unavailable);
+    }
 
     public async Task<CandidateAiCheckout> CheckoutAsync(Guid userId, Guid checkoutId,
         CandidateAiCartLine[] lines, long expectedAmount, string? origin, string clientIp, CancellationToken ct)
@@ -54,6 +70,7 @@ public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
 
         var tmnCode = Required("Vnpay:TmnCode");
         var secret = Required("Vnpay:HashSecret");
+        var paymentUrl = SandboxPaymentUrl(config["Vnpay:PaymentUrl"]);
         var returnUrl = CandidateReturnUrl(origin);
         var reference = ReferencePrefix + checkoutId.ToString("N").ToUpperInvariant();
         var linesJson = JsonSerializer.Serialize(lines.OrderBy(line => line.PackageId, StringComparer.Ordinal));
@@ -83,7 +100,7 @@ public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
             ["vnp_ExpireDate"] = localNow.AddMinutes(15).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)
         };
         parameters["vnp_SecureHash"] = ComputeHmacSha512(secret, BuildCanonicalData(parameters));
-        return new(saved.Reference, $"{SandboxUrl}?{BuildCanonicalData(parameters)}");
+        return new(saved.Reference, $"{paymentUrl}?{BuildCanonicalData(parameters)}");
     }
 
     public async Task<VnpayIpnResponseDto> ProcessIpnAsync(IReadOnlyDictionary<string, string> fields, CancellationToken ct)
@@ -99,12 +116,19 @@ public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
         if (order.Amount * 100 != amount) return Reply("04", "Invalid amount");
         var success = fields.GetValueOrDefault("vnp_ResponseCode") == "00" && fields.GetValueOrDefault("vnp_TransactionStatus") == "00";
 
+        return await CompletePendingOrderAsync(order, success, ct)
+            ? Reply("00", "Confirm success")
+            : Reply("02", "Order already confirmed");
+    }
+
+    private async Task<bool> CompletePendingOrderAsync(CandidateAiOrder order, bool success, CancellationToken ct)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var at = DateTimeOffset.UtcNow;
-        var changed = await db.CandidateAiOrders.Where(item => item.Reference == reference && item.Status == "PENDING")
+        var changed = await db.CandidateAiOrders.Where(item => item.Reference == order.Reference && item.Status == "PENDING")
             .ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, success ? "SUCCESS" : "FAILED")
                 .SetProperty(item => item.CompletedAt, at), ct);
-        if (changed == 0) return Reply("02", "Order already confirmed");
+        if (changed == 0) return false;
         if (success)
         {
             await LockWalletAsync(db, order.UserId, ct);
@@ -112,7 +136,7 @@ public sealed class CandidateAiBilling(AppDbContext db, IConfiguration config)
                 .ExecuteUpdateAsync(update => update.SetProperty(wallet => wallet.Credits, wallet => wallet.Credits + order.Credits), ct);
         }
         await transaction.CommitAsync(ct);
-        return Reply("00", "Confirm success");
+        return true;
     }
 
     internal static async Task LockWalletAsync(AppDbContext db, Guid userId, CancellationToken ct)

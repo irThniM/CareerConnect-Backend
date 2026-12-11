@@ -6,6 +6,22 @@ namespace CareerConnect.Infrastructure.Persistence;
 
 internal static class VnpaySigning
 {
+    private const string SandboxPaymentPath = "/paymentv2/vpcpay.html";
+
+    public static Uri SandboxPaymentUrl(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+            return new Uri("https://sandbox.vnpayment.vn" + SandboxPaymentPath);
+
+        if (Uri.TryCreate(configured.Trim(), UriKind.Absolute, out var url)
+            && url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort && url.UserInfo.Length == 0
+            && url.Host is ("sandbox.vnpayment.vn" or "sandbox.vnpaytest.vn")
+            && url.AbsolutePath == SandboxPaymentPath && url.Query.Length == 0 && url.Fragment.Length == 0)
+            return url;
+
+        throw new InvalidOperationException("URL thanh toán VNPay Sandbox không hợp lệ.");
+    }
+
     public static string BuildCanonicalData(IEnumerable<KeyValuePair<string, string>> fields) =>
         string.Join("&", fields.Where(pair => !string.IsNullOrEmpty(pair.Value))
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)

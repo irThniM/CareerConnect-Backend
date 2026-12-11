@@ -2,7 +2,46 @@
 
 Mở **Doanh nghiệp → Ứng viên phù hợp**, chọn một tin đang tuyển rồi đổi **Cách xếp hạng ứng viên** sang **Mô hình học máy thử nghiệm**. Có thể chuyển qua lại hai chế độ trên cùng một tin. Điểm trên mỗi hồ sơ dùng để xếp thứ tự gợi ý. Nhà tuyển dụng vẫn quyết định có gửi lời mời hay không.
 
-## Dữ liệu
+## Thử nghiệm với 300 tin huấn luyện
+
+[`demo-judgments-300-train.json`](demo-judgments-300-train.json) giữ 40 hồ sơ và 65 tin của bộ mở rộng rồi thêm 250 tin giả lập vào tập huấn luyện. Tổng cộng có 315 tin, gồm **300 tin huấn luyện và 15 tin kiểm tra**. Danh sách tin kiểm tra cùng 150 nhãn của chúng được giữ nguyên để đối chiếu hai lần chạy trên cùng dữ liệu.
+
+250 tin mới thuộc 50 nhóm công việc, chia cho 10 doanh nghiệp đã có trong bộ mở rộng. Mỗi nhóm có 5 tin với tiêu đề và nhiệm vụ riêng. Trong một nhóm, các tin chia sẻ bộ kỹ năng và sáu đánh giá minh họa do người soạn đặt theo nhóm công việc. Từng tin còn có bốn hồ sơ ngoài ngành, không trùng kỹ năng, được gắn nhãn 0. Tổng bộ dữ liệu có 3.000 nhãn huấn luyện và 150 nhãn kiểm tra. Nhãn cùng nhóm có liên hệ với nhau, nên kết quả cần được đọc trong phạm vi thử nghiệm giả lập.
+
+Chạy lại từ thư mục backend. Hai lệnh tạo bản mô hình thử nghiệm trong thư mục tạm.
+
+```powershell
+$dataset = 'tools/RecruitmentRanking/demo-judgments-300-train.json'
+python tools/RecruitmentRanking/train_embedding.py --dataset $dataset --model (Join-Path $env:TEMP 'careerconnect-300-embedding.json')
+python tools/RecruitmentRanking/train.py --dataset $dataset --model (Join-Path $env:TEMP 'careerconnect-300-ranker.json')
+```
+
+| Chiều gợi ý | NDCG@5 với 50 tin huấn luyện | NDCG@5 với 300 tin huấn luyện |
+| --- | ---: | ---: |
+| Embedding xếp tin cho ứng viên | 0,9822 | 0,9824 |
+| Mô hình theo cặp xếp ứng viên cho doanh nghiệp | 0,9800 | 0,9800 |
+
+Embedding học từ 340 văn bản và chọn ngưỡng 28/100 trên tập huấn luyện. Mô hình xếp hạng học từ 8.043 cặp so sánh. Trên 15 tin kiểm tra cũ, việc tăng dữ liệu cho điểm gợi ý việc làm cao hơn một lượng nhỏ và giữ nguyên điểm xếp ứng viên. Đánh giá thêm bằng các tin được đăng trên Neon cần một tập gắn nhãn riêng, với các tin nằm ngoài tập huấn luyện.
+
+## Bộ thử nghiệm mở rộng
+
+[`demo-judgments-expanded.json`](demo-judgments-expanded.json) bổ sung 20 hồ sơ, 50 tin và 10 doanh nghiệp giả lập vào bộ ban đầu. Mỗi doanh nghiệp mới có 5 tin. Bộ mở rộng có tổng cộng 40 hồ sơ, 65 tin và 650 nhãn phù hợp. Trường `companyId` liên kết các tin mới với thông tin doanh nghiệp để truy vết dữ liệu.
+
+Mỗi tin mới có 10 cặp được gắn nhãn. Sáu cặp được soạn dựa trên yêu cầu công việc và phần kinh nghiệm trong hồ sơ, gồm cả trường hợp có từ khóa chung nhưng làm việc khác lĩnh vực. Bốn cặp còn lại là hồ sơ khác ngành, không có kỹ năng trùng và nhận nhãn 0. Các cặp chưa gắn nhãn nằm ngoài phép đo.
+
+Tập huấn luyện gồm 50 tin và 500 nhãn. Tập kiểm tra gồm 15 tin và 150 nhãn, giữ lại 5 tin kiểm tra cũ và chọn thêm 1 tin từ mỗi doanh nghiệp mới. Cách chia này đo trên tin giữ riêng với tập hồ sơ dùng chung. Nhãn do người soạn bộ demo đặt.
+
+Chạy thử từ thư mục backend. Các lệnh ghi kết quả thử nghiệm vào thư mục tạm.
+
+```powershell
+$dataset = 'tools/RecruitmentRanking/demo-judgments-expanded.json'
+python tools/RecruitmentRanking/train_embedding.py --dataset $dataset --model (Join-Path $env:TEMP 'careerconnect-expanded-embedding.json')
+python tools/RecruitmentRanking/train.py --dataset $dataset --model (Join-Path $env:TEMP 'careerconnect-expanded-ranker.json')
+```
+
+Embedding học từ 90 văn bản và đạt NDCG@5 **0,9822** khi xếp tin cho 36 hồ sơ đủ điều kiện đánh giá. Mô hình xếp ứng viên học từ 1.303 cặp so sánh. Trên 15 tin kiểm tra, NDCG@5 đạt **0,9571** khi đếm kỹ năng, **0,9551** khi chia đều trọng số và **0,9800** khi dùng trọng số đã học. Các kết quả mô tả thử nghiệm trên nhãn giả lập. Hai phép đo xếp hai đối tượng khác nhau.
+
+## Dữ liệu của bộ demo ban đầu
 
 `demo-judgments.json` gồm 20 hồ sơ giả lập, 15 tin và 150 đánh giá hồ sơ–tin minh họa. Một đánh giá bằng **0** nếu ít phù hợp, **1** nếu phù hợp một phần và **2** nếu phù hợp tốt. Phần `evidence` của hồ sơ và `summary` của tin cung cấp ngữ cảnh khi đọc nhãn. Các nhãn này do tác giả bộ demo soạn, chưa có đánh giá độc lập từ nhà tuyển dụng.
 

@@ -1,5 +1,5 @@
 using System.Net.Mail;
-using System.Text;
+using CareerConnect.Application.Auth;
 using CareerConnect.Application.Auth.Requests;
 using CareerConnect.Application.Auth.Services;
 using CareerConnect.Domain.Enums;
@@ -42,9 +42,8 @@ public sealed class PasswordRecoveryController(IAuthRecoveryService recovery, IL
     public async Task<IActionResult> Reset(string portal, ResetPasswordRequestDto request, CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
-        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 8
-            || Encoding.UTF8.GetByteCount(request.NewPassword) > ChangePasswordRequestDto.MaximumNewPasswordBytes)
-            return BadRequest(new { message = "Mật khẩu mới cần ít nhất 8 ký tự và không quá 72 byte UTF-8." });
+        if (!NewPasswordPolicy.IsValid(request.NewPassword))
+            return BadRequest(new { message = NewPasswordPolicy.ErrorMessage });
 
         if (request.Token.Length != 64 || !request.Token.All(Uri.IsHexDigit))
             return InvalidLink();

@@ -2,6 +2,7 @@
 using CareerConnect.Application.Auth.Responses;
 using CareerConnect.Application.Auth.Services;
 using CareerConnect.Application.Auth.Exceptions;
+using CareerConnect.Application.Auth;
 using CareerConnect.Application.Companies.Exceptions;
 using CareerConnect.Domain.Common;
 using CareerConnect.Domain.Entities;
@@ -61,7 +62,7 @@ namespace CareerConnect.Infrastructure.Persistence
         {
             request.Email = (request.Email ?? string.Empty).Trim().ToLowerInvariant();
             if (request.Email.Length > 254 || !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(request.Email)
-                || request.Password is not { Length: >= 8 } || System.Text.Encoding.UTF8.GetByteCount(request.Password) > 72)
+                || !NewPasswordPolicy.IsValid(request.Password))
                 throw new AuthRequestException("Kiểm tra email, họ tên, số điện thoại và mật khẩu (ít nhất 8 ký tự, tối đa 72 byte).");
             if (await IsEmailUsedAsync(request.Email)) throw new AuthRequestException("Email này đã được sử dụng.");
 

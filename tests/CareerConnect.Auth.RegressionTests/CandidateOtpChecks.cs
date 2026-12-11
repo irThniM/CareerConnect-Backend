@@ -13,7 +13,14 @@ internal static class CandidateOtpChecks
         var mail = new FakeMail();
         var clock = new TestClock();
         var service = new CandidateRegistrationOtpService(cache, mail, clock);
-        var request = new RegisterCandidateRequestDto { Email = "old@example.test", FullName = "Test Candidate", Password = "test-only-password" };
+        var request = new RegisterCandidateRequestDto { Email = "old@example.test", FullName = "Test Candidate" };
+        foreach (var invalidPassword in new[] { "1234567", new string(' ', 8), new string('á', 37) })
+        {
+            request.Password = invalidPassword;
+            await RejectAsync(() => service.StartAsync(request), "Invalid registration password is rejected before sending OTP.");
+        }
+        Check(mail.SentCount == 0, "No email was sent for an invalid password.");
+        request.Password = new string('á', 36); // Exactly 72 UTF-8 bytes.
         var started = await service.StartAsync(request);
         var token = started.RegistrationToken;
         var oldCode = mail.LastCode;

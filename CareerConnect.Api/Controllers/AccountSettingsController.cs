@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using System.Text;
+using CareerConnect.Application.Auth;
 using CareerConnect.Application.Auth.Requests;
 using CareerConnect.Domain.Enums;
 using CareerConnect.Infrastructure.Auth;
@@ -30,10 +30,8 @@ public sealed class AccountSettingsController(
         if (request is null || string.IsNullOrWhiteSpace(request.CurrentPassword)
             || request.CurrentPassword.Length > ChangePasswordRequestDto.MaximumCurrentPasswordLength)
             return BadRequest(new { message = "Vui lòng nhập mật khẩu hiện tại hợp lệ." });
-        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 8
-            || request.NewPassword.Length > ChangePasswordRequestDto.MaximumNewPasswordBytes
-            || Encoding.UTF8.GetByteCount(request.NewPassword) > ChangePasswordRequestDto.MaximumNewPasswordBytes)
-            return BadRequest(new { message = "Mật khẩu mới cần ít nhất 8 ký tự và không quá 72 byte UTF-8." });
+        if (!NewPasswordPolicy.IsValid(request.NewPassword))
+            return BadRequest(new { message = NewPasswordPolicy.ErrorMessage });
 
         try
         {

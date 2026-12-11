@@ -128,6 +128,29 @@ public sealed class CompanyBillingController : ControllerBase
         }
     }
 
+    [HttpPost("payments/{transactionRef}/confirm-return")]
+    public async Task<IActionResult> ConfirmReturn(
+        string transactionRef, Dictionary<string, string> fields, [FromServices] IConfiguration config, CancellationToken cancellationToken)
+    {
+        var accessError = ValidateEmployer(out var userId);
+        if (accessError is not null) return accessError;
+        if (fields.GetValueOrDefault("vnp_TxnRef") != transactionRef
+            || fields.GetValueOrDefault("vnp_TmnCode") != config["Vnpay:TmnCode"]
+            || fields.GetValueOrDefault("vnp_ResponseCode") != "00"
+            || fields.GetValueOrDefault("vnp_TransactionStatus") != "00") return BadRequest();
+
+        try
+        {
+            var payment = await _billingService.GetPaymentStatusAsync(userId, transactionRef, cancellationToken);
+            if (payment is null) return NotFound();
+            var result = await _billingService.ProcessSandboxIpnAsync(fields, cancellationToken);
+            if (result.RspCode is not ("00" or "02")) return BadRequest();
+            return Ok(await _billingService.GetPaymentStatusAsync(userId, transactionRef, cancellationToken));
+        }
+        catch (UnauthorizedAccessException) { return Forbid(); }
+        catch (InvalidOperationException) { return StatusCode(503); }
+    }
+
     // VNPay gọi endpoint này trực tiếp từ máy chủ của họ; không dùng JWT.
     [AllowAnonymous]
     [HttpGet("vnpay/ipn")]

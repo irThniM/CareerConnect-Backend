@@ -43,12 +43,17 @@ internal static partial class DefenseDemoChecks
         builder.Configuration["JwtSettings:Key"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         builder.Configuration["PasswordRecovery:FrontendOrigin"] = "http://localhost:5173";
         builder.Configuration["Vnpay:TmnCode"] = "FIXTURE";
+        builder.Configuration["Vnpay:PaymentUrl"] = "https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html";
         builder.Configuration["Vnpay:HashSecret"] = SandboxSigningSecret;
+        builder.Configuration["Vnpay:ReturnUrl"] = "http://localhost:5173/employer/dashboard/billing";
         builder.Configuration["Vnpay:CandidateReturnUrl"] = "http://localhost:5173/profile/ai-credits";
         builder.Services.AddControllers().AddApplicationPart(typeof(RecruitmentDiscoveryController).Assembly);
         builder.Services.AddRateLimiter(options => options.AddPolicy("password-recovery",
             _ => System.Threading.RateLimiting.RateLimitPartition.GetNoLimiter("isolated-demo")));
         builder.Services.AddDatabaseConfiguration(builder.Configuration);
+        var paymentQuery = new DemoVnpayQuery();
+        builder.Services.AddHttpClient<VnpayTransactionQuery>()
+            .ConfigurePrimaryHttpMessageHandler(() => paymentQuery);
         var email = new DemoEmail();
         builder.Services.RemoveAll<IPasswordResetEmailSender>();
         builder.Services.AddSingleton<IPasswordResetEmailSender>(email);
@@ -59,8 +64,8 @@ internal static partial class DefenseDemoChecks
         builder.Services.AddSingleton<ICandidateAiGenerator>(model);
         await using var app = builder.Build();
         app.UseRouting();
-        app.UseRateLimiter();
         app.UseAuthentication();
+        app.UseRateLimiter();
         app.UseAuthorization();
         app.MapControllers();
 
@@ -163,14 +168,37 @@ internal static partial class DefenseDemoChecks
                 "The employer can download the authorized CV snapshot from fixture storage.");
         }
 
-        var schedule = await SendAsync(http, HttpMethod.Put, $"api/applications/{applicationId}/status", employerToken,
-            new { newStatus = "INTERVIEW", scheduledStart = DateTimeOffset.UtcNow.AddHours(1), note = "Phòng Demo, giờ đã thống nhất" });
+        var localStart = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            .AddHours(1).AddTicks(7).ToOffset(TimeSpan.FromHours(7));
+        var statusPath = $"api/applications/{applicationId}/status";
+        var firstRound = new { newStatus = "INTERVIEW", scheduledStart = localStart, note = "Phòng Demo, giờ đã thống nhất" };
+        var schedule = await SendAsync(http, HttpMethod.Put, statusPath, employerToken, firstRound);
         Check(await HasNoticeAsync(http, binhToken, "INTERVIEW_PROPOSED"), "Bình receives the saved interview notification.");
         var interviewId = schedule.GetProperty("interviews")[0].GetProperty("id").GetInt64();
         await SendAsync(http, HttpMethod.Put, $"api/interviews/{interviewId}/response", binhToken, new { response = "CONFIRMED" });
         submitted = await SendAsync(http, HttpMethod.Get, employerApplications, employerToken);
         Check(submitted[0].GetProperty("interviews")[0].GetProperty("status").GetString() == "CONFIRMED",
             "The employer sees the candidate's confirmed interview.");
+        var unchanged = (await SendAsync(http, HttpMethod.Put, statusPath, employerToken, firstRound)).GetProperty("interviews");
+        Check(unchanged.GetArrayLength() == 1 && unchanged[0].GetProperty("status").GetString() == "CONFIRMED"
+            && unchanged[0].GetProperty("scheduledStart").GetDateTimeOffset() == localStart.AddTicks(-7),
+            "A +07:00 interview persists at the correct instant and a retry preserves the confirmation.");
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var yesterday = DateTimeOffset.UtcNow.AddDays(-1);
+            await db.InterviewSchedules.Where(item => item.Id == interviewId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ScheduledStart, yesterday));
+        }
+        var secondRound = (await SendAsync(http, HttpMethod.Put, statusPath, employerToken,
+            new { newStatus = "INTERVIEW", scheduledStart = DateTimeOffset.UtcNow.AddDays(2), note = "Vòng 2" })).GetProperty("interviews");
+        Check(secondRound.GetArrayLength() == 2
+            && secondRound.EnumerateArray().Single(item => item.GetProperty("id").GetInt64() == interviewId).GetProperty("status").GetString() == "CONFIRMED",
+            "Scheduling the next round preserves the candidate's response to a past interview.");
+        var reviewing = (await SendAsync(http, HttpMethod.Put, statusPath, employerToken, new { newStatus = "REVIEWING" })).GetProperty("interviews");
+        Check(reviewing.EnumerateArray().Single(item => item.GetProperty("id").GetInt64() != interviewId).GetProperty("status").GetString() == "CANCELLED"
+            && reviewing.EnumerateArray().Single(item => item.GetProperty("id").GetInt64() == interviewId).GetProperty("status").GetString() == "CONFIRMED",
+            "Changing application stage cancels the upcoming round and keeps the past round.");
 
         var offers = $"api/offers?applicationId={applicationId}";
         await SendAsync(http, HttpMethod.Post, $"api/offers/applications/{applicationId}", employerToken,
@@ -182,11 +210,70 @@ internal static partial class DefenseDemoChecks
         submitted = await SendAsync(http, HttpMethod.Get, employerApplications, employerToken);
         Check(submitted[0].GetProperty("status").GetString() == "HIRED", "The isolated demo also completes offer acceptance and hiring.");
 
-        await CheckCandidateAiAsync(http, model, jobId, binhToken, chiToken, employerToken);
+        await CheckCandidateAiAsync(http, model, paymentQuery, jobId, binhToken, chiToken, employerToken);
+        await CheckCompanyPaymentAsync(http, employerToken);
         await CheckPasswordRecoveryAsync(http, email, an);
         await CheckEmbeddingRefreshAsync(app.Services, jobId);
         await CheckDemoJobRenewalAsync(app.Services);
         await app.StopAsync();
+    }
+
+    private static async Task CheckCompanyPaymentAsync(HttpClient http, string employerToken)
+    {
+        const string billing = "api/company/billing";
+        var packages = await SendAsync(http, HttpMethod.Get, $"{billing}/packages", employerToken);
+        var package = packages[0];
+        var price = package.GetProperty("price").GetDecimal();
+        var checkout = await SendAsync(http, HttpMethod.Post, $"{billing}/checkout", employerToken,
+            new { packageId = package.GetProperty("id").GetInt64(), expectedAmount = price });
+        var reference = checkout.GetProperty("transactionRef").GetString()!;
+        var statusPath = $"{billing}/payments/{reference}";
+        var pending = await SendAsync(http, HttpMethod.Get, statusPath, employerToken);
+        Check(pending.GetProperty("status").GetString() == "PENDING", "Company checkout waits for provider confirmation.");
+
+        var amount = decimal.ToInt64(price * 100);
+        var callback = $"{billing}/vnpay/ipn?{VnpayCallback(reference, amount)}";
+        var confirmation = await SendAsync(http, HttpMethod.Get, callback);
+        var repeated = await SendAsync(http, HttpMethod.Get, callback);
+        var paid = await SendAsync(http, HttpMethod.Get, statusPath, employerToken);
+        var subscription = await SendAsync(http, HttpMethod.Get, $"{billing}/current", employerToken);
+        Check(confirmation.GetProperty("RspCode").GetString() == "00"
+            && repeated.GetProperty("RspCode").GetString() == "02"
+            && paid.GetProperty("status").GetString() == "SUCCESS"
+            && subscription.GetProperty("packageName").GetString() == package.GetProperty("name").GetString()
+            && subscription.GetProperty("remainingJobPosts").GetInt32() == package.GetProperty("jobPostLimit").GetInt32(),
+            "A signed company IPN activates the package with its posting quota once.");
+
+        var upgrade = packages[1];
+        var upgradePrice = upgrade.GetProperty("price").GetDecimal();
+        var discount = upgrade.GetProperty("upgradeDiscountPercent").GetInt32();
+        var discountedPrice = Math.Round(upgradePrice * (100 - discount) / 100, 0, MidpointRounding.AwayFromZero);
+        var upgradeCheckout = await SendAsync(http, HttpMethod.Post, $"{billing}/checkout", employerToken,
+            new { packageId = upgrade.GetProperty("id").GetInt64(), expectedAmount = discountedPrice });
+        var upgradeReference = upgradeCheckout.GetProperty("transactionRef").GetString()!;
+        var pendingUpgrade = await SendAsync(http, HttpMethod.Get, $"{billing}/payments/{upgradeReference}", employerToken);
+        Check(discount > 0 && pendingUpgrade.GetProperty("status").GetString() == "PENDING"
+            && pendingUpgrade.GetProperty("amount").GetDecimal() == discountedPrice,
+            "An upgrade from an active plan records the discounted amount and waits for confirmation.");
+
+        var upgradeIpn = $"{billing}/vnpay/ipn";
+        var wrongAmount = await SendAsync(http, HttpMethod.Get,
+            $"{upgradeIpn}?{VnpayCallback(upgradeReference, decimal.ToInt64(upgradePrice * 100))}");
+        var correctUpgradeIpn = $"{upgradeIpn}?{VnpayCallback(upgradeReference, decimal.ToInt64(discountedPrice * 100))}";
+        var confirmReturn = $"{billing}/payments/{upgradeReference}/confirm-return";
+        await SendAsync(http, HttpMethod.Post, confirmReturn, employerToken, SignedReturn(upgradeReference, decimal.ToInt64(upgradePrice * 100)), HttpStatusCode.BadRequest);
+        var upgradeConfirmed = await SendAsync(http, HttpMethod.Post, confirmReturn, employerToken, SignedReturn(upgradeReference, decimal.ToInt64(discountedPrice * 100)));
+        var upgradeRepeated = await SendAsync(http, HttpMethod.Get, correctUpgradeIpn);
+        var paidUpgrade = await SendAsync(http, HttpMethod.Get, $"{billing}/payments/{upgradeReference}", employerToken);
+        var upgradedSubscription = await SendAsync(http, HttpMethod.Get, $"{billing}/current", employerToken);
+        Check(wrongAmount.GetProperty("RspCode").GetString() == "04"
+            && upgradeConfirmed.GetProperty("status").GetString() == "SUCCESS"
+            && upgradeRepeated.GetProperty("RspCode").GetString() == "02"
+            && paidUpgrade.GetProperty("status").GetString() == "SUCCESS"
+            && upgradedSubscription.GetProperty("packageName").GetString() == upgrade.GetProperty("name").GetString()
+            && upgradedSubscription.GetProperty("remainingJobPosts").GetInt32() ==
+                subscription.GetProperty("remainingJobPosts").GetInt32() + upgrade.GetProperty("jobPostLimit").GetInt32(),
+            "A signed discounted company upgrade rejects the full price and carries over the previous quota only once.");
     }
 
     private static async Task CheckEmbeddingRefreshAsync(IServiceProvider services, long jobId)

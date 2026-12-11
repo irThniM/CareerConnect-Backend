@@ -415,9 +415,9 @@ public sealed class ApplicationService : IApplicationService
                 "Hồ sơ đã kết thúc xử lý nên không thể đổi trạng thái.");
         }
 
+        var now = DateTimeOffset.UtcNow;
         if (application.Status == "OFFERED" || newStatus == "HIRED")
         {
-            var now = DateTimeOffset.UtcNow;
             if (await _context.JobOffers.AnyAsync(offer => offer.ApplicationId == applicationId
                 && (newStatus == "HIRED" || offer.Status == "ACCEPTED"
                     || (offer.Status == "PENDING" && offer.RespondBy > now)), cancellationToken))
@@ -425,7 +425,10 @@ public sealed class ApplicationService : IApplicationService
                     "Hãy xử lý đề nghị hiện tại hoặc chốt tuyển trong mục Đề nghị nhận việc.");
         }
 
-        if (newStatus == "INTERVIEW" && (!request.ScheduledStart.HasValue || request.ScheduledStart.Value <= DateTimeOffset.UtcNow))
+        var scheduledStart = request.ScheduledStart?.ToUniversalTime();
+        if (scheduledStart is { } start)
+            scheduledStart = start.AddTicks(-(start.Ticks % TimeSpan.TicksPerMicrosecond)); // PostgreSQL timestamp precision.
+        if (newStatus == "INTERVIEW" && (!scheduledStart.HasValue || scheduledStart.Value <= now))
         {
             throw new ApplicationWorkflowException(ApplicationWorkflowError.InvalidStatus,
                 "Chọn ngày giờ phỏng vấn trong tương lai.");
@@ -436,7 +439,6 @@ public sealed class ApplicationService : IApplicationService
         if (note?.Length > 1000) note = note[..1000];
         if (statusChanged)
         {
-            var now = DateTimeOffset.UtcNow;
             application.StatusHistory.Add(new ApplicationStatusHistory
             {
                 ChangedByUserId = employerUserId,
@@ -454,40 +456,35 @@ public sealed class ApplicationService : IApplicationService
             .OrderByDescending(interview => interview.CreatedAt)
             .ThenByDescending(interview => interview.Id)
             .FirstOrDefault();
-        var proposalChanged = newStatus == "INTERVIEW" && request.ScheduledStart.HasValue
+        var proposalChanged = newStatus == "INTERVIEW" && scheduledStart.HasValue
             && (statusChanged || latestInterview is null
                 || latestInterview.Status == "DECLINED"
-                || latestInterview.ScheduledStart != request.ScheduledStart.Value
+                || latestInterview.ScheduledStart != scheduledStart.Value
                 || latestInterview.Note != note);
+
+        if (proposalChanged || (statusChanged && newStatus != "INTERVIEW"))
+        {
+            foreach (var previous in application.Interviews.Where(interview =>
+                interview.ScheduledStart > now && (interview.Status is "PROPOSED" or "CONFIRMED")))
+            {
+                previous.Status = "CANCELLED";
+                previous.UpdatedAt = now;
+            }
+        }
 
         if (proposalChanged)
         {
-            foreach (var previous in application.Interviews.Where(interview => interview.Status is "PROPOSED" or "CONFIRMED"))
-            {
-                previous.Status = "CANCELLED";
-                previous.UpdatedAt = DateTimeOffset.UtcNow;
-            }
-
-            var now = DateTimeOffset.UtcNow;
             application.Interviews.Add(new InterviewSchedule
             {
                 ApplicationId = application.Id,
                 ProposedByUserId = employerUserId,
-                ScheduledStart = request.ScheduledStart!.Value,
+                ScheduledStart = scheduledStart!.Value,
                 Note = note,
                 Status = "PROPOSED",
                 CreatedAt = now,
                 UpdatedAt = now
             });
             application.UpdatedAt = now;
-        }
-        else if (statusChanged && newStatus != "INTERVIEW")
-        {
-            foreach (var pendingInterview in application.Interviews.Where(interview => interview.Status is "PROPOSED" or "CONFIRMED"))
-            {
-                pendingInterview.Status = "CANCELLED";
-                pendingInterview.UpdatedAt = DateTimeOffset.UtcNow;
-            }
         }
 
         if (statusChanged || proposalChanged)

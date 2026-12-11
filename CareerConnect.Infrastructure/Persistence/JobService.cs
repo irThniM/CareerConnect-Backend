@@ -684,6 +684,7 @@ namespace CareerConnect.Infrastructure.Persistence
                     EF.Functions.ILike(job.Position, pattern, "\\") ||
                     EF.Functions.ILike(job.Company.CompanyName, pattern, "\\") ||
                     (job.Category != null && EF.Functions.ILike(job.Category.Name, pattern, "\\")) ||
+                    job.JobProfile.RequiredSkills.Any(required => EF.Functions.ILike(required.Skill.Name, pattern, "\\")) ||
                     EF.Functions.ILike(job.JobProfile.JobDescription, pattern, "\\") ||
                     EF.Functions.ILike(job.JobProfile.JobRequirements, pattern, "\\"));
             }

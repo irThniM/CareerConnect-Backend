@@ -43,5 +43,5 @@ Bài kiểm tra đi qua các API đăng nhập, gợi ý hai chiều, gửi lờ
 
 - Tin bắt đầu với 0 hồ sơ. Doanh nghiệp thấy An 3/3, Bình 2/3 và Chi 1/3. Phía ứng viên cũng nhận được gợi ý cho tin.
 - Khi Bình nộp CV từ lời mời và Chi từ chối, doanh nghiệp nhận đúng một hồ sơ. Bình xác nhận được lịch, chấp nhận đề nghị nhận việc, và hồ sơ chuyển sang trạng thái đã tuyển.
-- Truy vấn lịch sử migration của cơ sở dữ liệu đang cấu hình cho Neon cho thấy `AddStructuredJobOffers` và `AddPasswordResetGrants` chưa áp dụng. Cần áp dụng migration trên môi trường đã chọn trước khi demo chốt tuyển hoặc đặt lại mật khẩu ở đó.
+- Trước buổi demo trên Neon, kiểm tra bảng `"__EFMigrationsHistory"` của đúng nhánh cơ sở dữ liệu. Hai luồng chốt tuyển và đặt lại mật khẩu sử dụng lần lượt `AddStructuredJobOffers` và `AddPasswordResetGrants`.
 
