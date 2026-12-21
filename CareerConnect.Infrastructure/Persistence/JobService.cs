@@ -553,6 +553,7 @@ namespace CareerConnect.Infrastructure.Persistence
                     Title = job.Title,
                     Position = job.Position,
                     CompanyName = job.Company.CompanyName,
+                    CompanyLogoUrl = job.Company.LogoUrl,
                     Industry = job.Company.Industry,
                     CategoryName = job.Category == null ? null : job.Category.Name,
                     Location = job.JobProfile.Location,
@@ -603,13 +604,14 @@ namespace CareerConnect.Infrastructure.Persistence
                 publicJobs = publicJobs.Where(job => job.Company.Industry == industry);
 
             var employers = publicJobs
-                .GroupBy(job => new { job.CompanyId, job.Company.CompanyName, job.Company.Industry, job.Company.LogoUrl })
+                .GroupBy(job => new { job.CompanyId, job.Company.CompanyName, job.Company.Industry, job.Company.LogoUrl, job.Company.Address })
                 .Select(group => new
                 {
                     group.Key.CompanyId,
                     group.Key.CompanyName,
                     group.Key.Industry,
                     group.Key.LogoUrl,
+                    group.Key.Address,
                     Count = group.Count()
                 });
 
@@ -622,7 +624,7 @@ namespace CareerConnect.Infrastructure.Persistence
                 .Skip((currentPage - 1) * pageSize)
                 .Take(pageSize)
                 .Select(employer => new PublicEmployerDto(
-                    employer.CompanyId, employer.CompanyName, employer.Industry, employer.LogoUrl, employer.Count))
+                    employer.CompanyId, employer.CompanyName, employer.Industry, employer.LogoUrl, employer.Count, employer.Address))
                 .ToListAsync(cancellationToken);
 
             return new PublicEmployerSearchDto(items, industries, currentPage, pageSize, totalCount);

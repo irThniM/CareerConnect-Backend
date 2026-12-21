@@ -12,6 +12,36 @@ internal static partial class DefenseDemoChecks
     private const string CandidateAiStorePath = "api/candidate/ai/store";
     private const string CandidateAiCheckoutPath = "api/candidate/ai/checkout";
 
+    internal static async Task CheckUnstructuredCvReviewAsync()
+    {
+        var review = await new CandidateAiGenerator().GenerateAsync("Backend Developer", [
+            new("JOB1", "job", "Yêu cầu", "Có từ 1 năm kinh nghiệm phát triển bằng C# và ASP.NET Core."),
+            new("JOB2", "job", "Yêu cầu", "Nắm được REST API và Entity Framework Core."),
+            new("JOB3", "job", "Yêu cầu", "Có kinh nghiệm sử dụng PostgreSQL."),
+            new("JOB4", "job", "Yêu cầu", "Biết sử dụng Git."),
+            new("JOB5", "job", "Khu vực", "TP. Hồ Chí Minh"),
+            new("JOB6", "job", "Vị trí công việc", "Backend Developer"),
+            new("CV1", "cv", "Dự án", "Dự án C# thực hành lập trình hướng đối tượng."),
+            new("CV2", "cv", "Nội dung trích từ CV", "Kết nối RESTful API để hiển thị dữ liệu phim."),
+            new("CV3", "cv", "Kinh nghiệm", "Thử nghiệm ASP.NET và PostgreSQLish."),
+            new("CV4", "cv", "Khu vực", "TP Hồ Chí Minh"),
+            new("CV5", "cv", "Vị trí công việc", "Lập trình viên")
+        ], "Vietnamese", CancellationToken.None);
+        Check(review.Findings.Where(finding => finding.Kind == "requirement").Select(finding => finding.Status)
+                .SequenceEqual(["partial", "partial", "not_recorded", "not_recorded"])
+            && review.Findings[0].EvidenceIds.SequenceEqual(["JOB1", "CV1"])
+            && review.Findings[0].Recorded!.SequenceEqual(["C#"])
+            && review.Findings[0].ToReview!.Any(item => item.Contains("1 năm"))
+            && review.Findings[1].EvidenceIds.SequenceEqual(["JOB2", "CV2"])
+            && review.Findings[1].ToReview!.Contains("Entity Framework Core")
+            && review.Findings[2].EvidenceIds.SequenceEqual(["JOB3"]),
+            "Prose requirements cite CV skills without treating partial evidence as a full match.");
+        Check(review.Findings.Where(finding => finding.Kind == "context").Select(finding => finding.Status)
+                .SequenceEqual(["matched", "partial"])
+            && review.Findings.Single(finding => finding.Requirement == "Khu vực").EvidenceIds.SequenceEqual(["JOB5", "CV4"]),
+            "Matching region and related job titles are reported separately from CV requirements.");
+    }
+
     private static async Task CheckCandidateAiAsync(HttpClient http, DemoCvReview model, DemoVnpayQuery paymentQuery, long jobId,
         string candidateToken, string otherToken, string employerToken)
     {
@@ -42,7 +72,7 @@ internal static partial class DefenseDemoChecks
         var findings = report.GetProperty("review").GetProperty("findings");
         var citations = report.GetProperty("review").GetProperty("sources").EnumerateArray()
             .ToDictionary(item => item.GetProperty("id").GetString()!, item => item.GetProperty("source").GetString());
-        Check(report.GetProperty("credits").GetInt32() == 0 && findings.GetArrayLength() == 3
+        Check(report.GetProperty("credits").GetInt32() == 0 && findings.GetArrayLength() >= 3
             && findings.EnumerateArray().Any(item => item.GetProperty("requirement").GetString() == "Docker"
                 && item.GetProperty("status").GetString() == "not_recorded")
             && findings.EnumerateArray().Where(item => item.GetProperty("status").GetString() == "matched").All(item =>

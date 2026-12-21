@@ -76,7 +76,7 @@ internal static class AvatarChecks
 
     private static async Task RunImportMergeChecksAsync()
     {
-        foreach (var reprocess in new[] { false, true })
+        foreach (var (reprocess, replace) in new[] { (false, false), (true, false), (false, true) })
         {
             await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
                 .UseNpgsql("Host=offline.invalid;Database=unused;Username=unused;Password=unused", provider => provider.UseVector())
@@ -86,35 +86,50 @@ internal static class AvatarChecks
                 SuggestedFullName = "Nguyễn Văn Cũ", SuggestedSummary = "Tóm tắt từ CV cũ",
                 SuggestedPhoneNumber = "0911111111", SuggestedLocation = "Địa chỉ từ CV cũ",
                 SuggestedProfessionalTitle = "Chức danh từ CV cũ", SuggestedPortfolioUrl = "https://example.test/old",
-                UserEditedSections = reprocess,
+                UserEditedSections = reprocess || replace,
+                ImportedAvatarUrl = replace ? "https://example.test/existing-avatar.png" : null,
                 WorkExperiences = new() { new() { Title = "Kinh nghiệm người dùng đã sửa" } }
             };
             var profile = new CandidateProfile
             {
                 Id = 12, UserId = Guid.NewGuid(), User = new User { Email = "login@example.test" },
-                FullName = reprocess ? "Trần Văn Đã Sửa" : "", Summary = reprocess ? "Giới thiệu thủ công" : null,
-                PhoneNumber = reprocess ? "0922222222" : null, Address = reprocess ? "Địa chỉ thủ công" : null,
-                ProfessionalTitle = reprocess ? "Chức danh thủ công" : null, PortfolioUrl = reprocess ? "https://example.test/manual" : null,
+                FullName = reprocess || replace ? "Trần Văn Đã Sửa" : "", Summary = reprocess || replace ? "Giới thiệu thủ công" : null,
+                PhoneNumber = reprocess || replace ? "0922222222" : null, Address = reprocess || replace ? "Địa chỉ thủ công" : null,
+                ProfessionalTitle = reprocess || replace ? "Chức danh thủ công" : null, PortfolioUrl = reprocess || replace ? "https://example.test/manual" : null,
                 AvatarUrl = "https://example.test/existing-avatar.png"
             };
-            var resume = new Resume { CandidateProfileId = profile.Id, StructuredData = reprocess ? JsonSerializer.Serialize(previous, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : null };
+            var resume = new Resume { CandidateProfileId = profile.Id, StructuredData = reprocess || replace ? JsonSerializer.Serialize(previous, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : null };
             profile.Resume = resume;
+            if (replace)
+            {
+                profile.Skills.Add(new CandidateSkill { Id = 18, CandidateProfileId = profile.Id, SkillId = 25, SourceType = "MANUAL" });
+                profile.Skills.Add(new CandidateSkill { Id = 19, CandidateProfileId = profile.Id, SkillId = 26, SourceType = "CV" });
+            }
             var result = new ResumeProcessingResult("Nội dung CV: vẽ phối cảnh. portfolio@example.test", "Qwen", new[] { new ResumeSkill("Invented global skill", "Unknown"), new ResumeSkill("Vẽ phối cảnh", "Thiết kế") },
                 "Tóm tắt từ CV mới", "Nguyễn Văn Mới", "0933333333", "Địa chỉ từ CV mới",
                 new[] { new ResumeSectionItem("Kinh nghiệm đọc từ CV", null, null, null) }, Array.Empty<ResumeSectionItem>(), Array.Empty<ResumeSectionItem>())
             { SuggestedProfessionalTitle = "Lập trình viên", SuggestedPortfolioUrl = "https://example.test/new" };
+            if (replace)
+                result = result with { SuggestedFullName = null, SuggestedPhoneNumber = null, SuggestedProfessionalTitle = null, SuggestedPortfolioUrl = null };
             var services = new ForbiddenImportServices();
             var controller = new CandidateProfileController(db, services, services, new ForbiddenStorage(), services, NullLogger<CandidateProfileController>.Instance);
             var apply = typeof(CandidateProfileController).GetMethod("ApplyResumeProcessingResultAsync", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Missing actual import method.");
-            await (Task)(apply.Invoke(controller, new object[] { profile, resume, result, reprocess, CancellationToken.None })
+            await (Task)(apply.Invoke(controller, new object[] { profile, resume, result, reprocess || replace, CancellationToken.None })
                 ?? throw new InvalidOperationException("Missing import task."));
             var stored = JsonSerializer.Deserialize<CandidateResumeStructuredData>(resume.StructuredData!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
             if (reprocess)
-                Check(profile.FullName == "Trần Văn Đã Sửa" && profile.Summary == "Giới thiệu thủ công" && profile.PhoneNumber == "0922222222"
-                    && profile.Address == "Địa chỉ thủ công" && profile.ProfessionalTitle == "Chức danh thủ công" && profile.PortfolioUrl == "https://example.test/manual"
-                    && stored.WorkExperiences.Single().Title == "Kinh nghiệm người dùng đã sửa" && stored.UserEditedSections,
-                    "Actual CV reprocess preserves manually edited profile fields and section data.");
+                Check(profile.FullName == "Nguyễn Văn Mới" && profile.Summary == "Tóm tắt từ CV mới" && profile.PhoneNumber == "0933333333"
+                    && profile.Address == "Địa chỉ từ CV mới" && profile.ProfessionalTitle == "Lập trình viên"
+                    && profile.PortfolioUrl == "https://example.test/new" && profile.AvatarUrl is null
+                    && stored.WorkExperiences.Single().Title == "Kinh nghiệm đọc từ CV" && !stored.UserEditedSections,
+                    "CV reprocessing rebuilds edited fields and sections from the document and clears its previous portrait.");
+            else if (replace)
+                Check(profile.FullName == "" && profile.PhoneNumber is null && profile.ProfessionalTitle is null && profile.PortfolioUrl is null
+                    && profile.Summary == "Tóm tắt từ CV mới" && profile.Address == "Địa chỉ từ CV mới"
+                    && stored.WorkExperiences.Single().Title == "Kinh nghiệm đọc từ CV" && !stored.UserEditedSections
+                    && stored.ImportedAvatarUrl is null && profile.AvatarUrl is null,
+                    "Replacing a CV clears missing fields and its old portrait and applies only the new CV data.");
             else
                 Check(profile.FullName == "Nguyễn Văn Mới" && profile.Summary == "Tóm tắt từ CV mới" && profile.PhoneNumber == "0933333333"
                     && profile.Address == "Địa chỉ từ CV mới" && profile.ProfessionalTitle == "Lập trình viên" && profile.PortfolioUrl == "https://example.test/new"
@@ -122,7 +137,7 @@ internal static class AvatarChecks
                     "Actual first CV import fills valid blank profile fields and stores structured sections.");
             Check(stored.ExtractedSkills.Select(skill => skill.Name).SequenceEqual(new[] { "Vẽ phối cảnh" })
                 && stored.ContactEmail == "portfolio@example.test", "CV draft keeps observed uncatalogued skills and separate contact email.");
-            Check(profile.User.Email == "login@example.test" && profile.AvatarUrl == "https://example.test/existing-avatar.png"
+            Check(profile.User.Email == "login@example.test" && (replace || reprocess || profile.AvatarUrl == "https://example.test/existing-avatar.png")
                 && !db.ChangeTracker.Entries<Skill>().Any(item => item.State == EntityState.Added)
                 && profile.Skills.Count == 0 && stored.Warnings.Any(),
                 "Unknown model skills cannot create catalog entries, and import data cannot change login email or invent an avatar.");

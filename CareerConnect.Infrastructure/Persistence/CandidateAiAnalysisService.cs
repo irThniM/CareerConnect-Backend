@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CareerConnect.Infrastructure.Persistence;
 
-public sealed record CandidateAnalysisView(AiReview Review, int Credits, bool Reused);
+public sealed record CandidateAnalysisView(AiReview Review, int Credits, bool Reused, CandidateSimilarityScore? Similarity);
 
 public sealed class CandidateAiException(int status, string message) : Exception(message)
 {
@@ -17,7 +17,7 @@ public sealed class CandidateAiException(int status, string message) : Exception
 }
 
 public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGenerator generator,
-    ILogger<CandidateAiAnalysisService> logger)
+    ILogger<CandidateAiAnalysisService> logger, ITextEmbedding textEmbedding)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan LeaseLength = TimeSpan.FromMinutes(2);
@@ -42,8 +42,11 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
         if (!sources.Any(item => item.Source == "job"))
             throw new CandidateAiException(422, "Tin tuyển dụng chưa có đủ yêu cầu để phân tích.");
 
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            JsonSerializer.Serialize(new { version = 1, job.Title, generator.Model, language, sources }, Json))));
+        var similarity = textEmbedding is LocalTextEmbedding encoder &&
+            profile.LocalEmbeddingVersion == encoder.Version && profile.LocalEmbedding is { } candidateVector &&
+            job.JobProfile.LocalEmbeddingVersion == encoder.Version && job.JobProfile.LocalEmbedding is { } jobVector
+            ? encoder.ExplainJob(candidateVector, jobVector, job, profile) : null;
+        var fingerprint = Fingerprint(job.Title, generator.Model, language, sources);
         var request = new CandidateAiAnalysis
         {
             UserId = userId, JobId = jobId, Fingerprint = fingerprint, StartedAt = DateTimeOffset.UtcNow
@@ -57,7 +60,28 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
                 .Where(item => item.UserId == userId && item.JobId == jobId && item.Fingerprint == fingerprint && item.ResultJson != null)
                 .Select(item => item.ResultJson).SingleOrDefaultAsync(ct);
             if (existing is not null)
-                return new(JsonSerializer.Deserialize<AiReview>(existing, Json)!, credits, true);
+                return new(JsonSerializer.Deserialize<AiReview>(existing, Json)!, credits, true, similarity);
+            if (generator is CandidateAiGenerator)
+            {
+                var legacyFingerprints = new[] { 2, 1 }.Select(version =>
+                    Fingerprint(job.Title, $"careerconnect-evidence-rules-v{version}", language,
+                        CandidateAiEvidence.Retrieve(profile, job, version))).ToArray();
+                var previousId = await db.CandidateAiAnalyses.Where(item => item.UserId == userId && item.JobId == jobId
+                    && legacyFingerprints.Contains(item.Fingerprint) && item.ResultJson != null)
+                    .OrderByDescending(item => item.StartedAt)
+                    .Select(item => (Guid?)item.Id).FirstOrDefaultAsync(ct);
+                if (previousId.HasValue)
+                {
+                    // The user has already paid for this CV and job evidence.
+                    var updated = await generator.GenerateAsync(job.Title, sources, language, ct);
+                    var updatedJson = JsonSerializer.Serialize(updated, Json);
+                    await db.CandidateAiAnalyses.Where(item => item.Id == previousId.Value)
+                        .ExecuteUpdateAsync(update => update.SetProperty(item => item.Fingerprint, fingerprint)
+                        .SetProperty(item => item.ResultJson, updatedJson), ct);
+                    await transaction.CommitAsync(ct);
+                    return new(updated, credits, true, similarity);
+                }
+            }
             if (credits < 1)
                 throw new CandidateAiException(402, "Bạn đã hết lượt phân tích CV.");
 
@@ -100,8 +124,12 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
         if (debited != 1) throw new CandidateAiException(402, "Bạn đã hết lượt phân tích CV.");
         var remaining = await CreditsAsync(userId, settle);
         await settlement.CommitAsync(settle);
-        return new(report, remaining, false);
+        return new(report, remaining, false, similarity);
     }
+
+    private static string Fingerprint(string title, string model, string language, AiEvidence[] sources) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new { version = 1, title, model, language, sources }, Json))));
 
     private Task<int> CreditsAsync(Guid userId, CancellationToken ct) =>
         db.CandidateAiWallets.Where(wallet => wallet.UserId == userId).Select(wallet => wallet.Credits).SingleAsync(ct);

@@ -134,7 +134,7 @@ try
 
         if (account.Role == AccountType.Candidate)
         {
-            user.CandidateProfile = new CandidateProfile { FullName = $"[DEMO] Ứng viên {account.Number}" };
+            user.CandidateProfile = new CandidateProfile { FullName = $"Ứng viên {account.Number}" };
             db.Users.Add(user);
             continue;
         }
@@ -142,13 +142,13 @@ try
         var sample = companies[account.Number - 1];
         var company = new CompanyProfile
         {
-            CompanyName = "[DEMO] " + sample.Name, Industry = sample.Industry, CompanySize = "10 - 24 nhân viên",
+            CompanyName = sample.Name, Industry = sample.Industry, CompanySize = "10 - 24 nhân viên",
             Address = sample.Location, Description = "Doanh nghiệp giả lập dùng để kiểm thử CareerConnect.",
             Status = "ACTIVE", LicensePdfUrl = DemoLicense, JobPostCreditsRemaining = CompanyProfile.InitialJobPostCredits
         };
         var member = new CompanyMember
         {
-            User = user, CompanyProfile = company, FullName = "[DEMO] " + sample.Name,
+            User = user, CompanyProfile = company, FullName = sample.Name,
             MemberRole = "OWNER", Status = "ACTIVE",
             ContactVisibility = "{\"show_email\":false,\"show_zalo\":false,\"show_fb\":false}"
         };
@@ -250,10 +250,10 @@ static async Task AddDemoJobsAsync(AppDbContext db, DemoAccount[] accounts, stri
     {
         var member = members.Single(item => item.UserId == account.Id);
         var roles = ExtraDemoJobs.ByCompany[account.Number - 1];
-        titles[member.CompanyId] = roles.Select(role => DemoJobBuilder.Title(role)).ToArray();
+        titles[member.CompanyId] = roles.Select(role => role.Title).ToArray();
         foreach (var role in roles)
         {
-            if (!existing.Any(job => job.CompanyId == member.CompanyId && job.Title == DemoJobBuilder.Title(role)))
+            if (!existing.Any(job => job.CompanyId == member.CompanyId && DemoJobBuilder.WithoutLegacyTitlePrefix(job.Title) == role.Title))
                 planned.Add(builder.Create(member, DemoCompany.All[account.Number - 1], role));
         }
     }
@@ -263,7 +263,7 @@ static async Task AddDemoJobsAsync(AppDbContext db, DemoAccount[] accounts, stri
         .CountAsync(member => ids.Contains(member.UserId) && companyIds.Contains(member.CompanyId)
             && member.MemberRole == "OWNER" && member.CompanyProfile.LicensePdfUrl == demoLicense);
     if (stillActive != accounts.Length) throw new SeedException("Demo company membership changed before writing.");
-    var newTitles = planned.Select(job => job.Title).ToArray();
+    var newTitles = planned.SelectMany(job => new[] { job.Title, DemoJobBuilder.LegacyTitlePrefix + job.Title }).ToArray();
     if (newTitles.Length > 0 && await db.Jobs.AnyAsync(job => companyIds.Contains(job.CompanyId) && newTitles.Contains(job.Title)))
         throw new SeedException("A matching job was added during preparation. Retry to check for duplicates.");
     db.Jobs.AddRange(planned);
@@ -273,18 +273,18 @@ static async Task AddDemoJobsAsync(AppDbContext db, DemoAccount[] accounts, stri
     var results = await db.Jobs.AsNoTracking().Where(job => companyIds.Contains(job.CompanyId))
         .Select(job => new { job.CompanyId, job.Title, job.Status, job.ApplicationDeadline, HasEmbedding = job.JobProfile.LocalEmbedding != null })
         .ToListAsync();
-    if (titles.Any(item => results.Count(job => job.CompanyId == item.Key && item.Value.Contains(job.Title)) != item.Value.Length))
+    if (titles.Any(item => results.Count(job => job.CompanyId == item.Key
+            && item.Value.Contains(DemoJobBuilder.WithoutLegacyTitlePrefix(job.Title))) != item.Value.Length))
         throw new SeedException("The added demo jobs could not be verified.");
 
     await transaction.CommitAsync();
-    var extra = results.Where(job => titles[job.CompanyId].Contains(job.Title)).ToList();
-    var open = results.Count(job => job.Title.StartsWith("[DEMO] ", StringComparison.Ordinal)
-        && job.Status == "OPEN" && job.ApplicationDeadline > now);
+    var extra = results.Where(job => titles[job.CompanyId].Contains(DemoJobBuilder.WithoutLegacyTitlePrefix(job.Title))).ToList();
+    var open = results.Count(job => job.Status == "OPEN" && job.ApplicationDeadline > now);
     Console.WriteLine($"Verified Neon: {planned.Count} jobs added, {extra.Count} new-batch jobs across {accounts.Length} demo companies, "
         + $"{open} open demo jobs in total, {extra.Count(job => job.HasEmbedding)} new AI vectors.");
     foreach (var member in members.OrderBy(member => member.User.Email))
         Console.WriteLine($"{member.CompanyProfile.CompanyName}: {results.Count(job => job.CompanyId == member.CompanyId
-            && job.Title.StartsWith("[DEMO] ", StringComparison.Ordinal) && job.Status == "OPEN" && job.ApplicationDeadline > now)} open demo jobs");
+            && job.Status == "OPEN" && job.ApplicationDeadline > now)} open demo jobs");
 }
 
 static string CreateMemorableDemoPassword()

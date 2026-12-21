@@ -8,7 +8,8 @@ using CareerConnect.Domain.Entities;
 namespace CareerConnect.Infrastructure.Ai;
 
 public sealed record AiEvidence(string Id, string Source, string Section, string Text);
-public sealed record AiFinding(string Status, string Requirement, string Comment, string[] EvidenceIds);
+public sealed record AiFinding(string Status, string Requirement, string Comment, string[] EvidenceIds,
+    string Kind = "requirement", string[]? Recorded = null, string[]? ToReview = null);
 public sealed record AiReview(string Summary, AiFinding[] Findings, string[] Suggestions, AiEvidence[] Sources);
 
 internal static partial class CandidateAiEvidence
@@ -16,14 +17,14 @@ internal static partial class CandidateAiEvidence
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> StopWords = new("viec ung vien voi cho can cua cac trong mot the yeu cau cong hoac noi kinh nghiem va co".Split(' '));
 
-    public static AiEvidence[] Retrieve(CandidateProfile profile, Job job)
+    public static AiEvidence[] Retrieve(CandidateProfile profile, Job job, int version = 3)
     {
         var cv = new List<AiEvidence>();
         var listing = new List<AiEvidence>();
         var details = job.JobProfile;
-        foreach (var skill in details.RequiredSkills.OrderBy(skill => skill.SkillId).Take(6))
+        foreach (var skill in details.RequiredSkills.OrderBy(skill => skill.SkillId).Take(version >= 3 ? 24 : 6))
             Add(listing, "job", "Kỹ năng yêu cầu", skill.Skill.Name, 1);
-        Add(listing, "job", "Yêu cầu", details.JobRequirements);
+        Add(listing, "job", "Yêu cầu", details.JobRequirements, version >= 3 ? 30 : 4);
         Add(listing, "job", "Công việc", details.JobDescription);
         Add(listing, "job", "Điều kiện", string.Join(" · ", new[] { details.ExperienceRequired, details.EducationRequired, details.Location, details.WorkMode }.Where(value => !string.IsNullOrWhiteSpace(value))));
 
@@ -48,20 +49,49 @@ internal static partial class CandidateAiEvidence
             Add(cv, "cv", "Nội dung trích từ CV", extracted, 70);
 
         var jobs = listing.Select(item => item with { Text = Redact(item.Text, []) })
-            .DistinctBy(item => item.Text).Take(12).ToArray();
+            .DistinctBy(item => item.Text).Take(version >= 3 ? 60 : 12).ToArray();
         var terms = Tokens(string.Join(" ", jobs.Select(item => item.Text).Prepend(job.Title)));
-        var selectedCv = cv.Select(item => item with { Text = Redact(item.Text, privateValues) })
+        var requiredSkills = version == 1 ? new HashSet<string>() : jobs
+            .Where(item => item.Section is "Yêu cầu" or "Kỹ năng yêu cầu")
+            .SelectMany(item => ResumeProcessingService.ReadKnownSkillNames(item.Text)).ToHashSet();
+        var rankedCv = cv.Select(item => item with { Text = version >= 3
+                ? OcrEmailPattern().Replace(Redact(item.Text, privateValues), "[ẩn]") : Redact(item.Text, privateValues) })
             .Where(item => item.Text.Length >= 2)
             .DistinctBy(item => item.Text)
-            .Select(item => new { Item = item, Matches = Tokens(item.Text).Count(terms.Contains) })
-            .Where(item => item.Item.Section != "Nội dung trích từ CV" || item.Matches > 0)
+            .Select(item => new
+            {
+                Item = item,
+                Matches = Tokens(item.Text).Count(terms.Contains),
+                SkillMatches = requiredSkills.Count == 0 ? 0 :
+                    ResumeProcessingService.ReadKnownSkillNames(item.Text).Count(requiredSkills.Contains)
+            })
+            .Where(item => item.Item.Section != "Nội dung trích từ CV" || item.Matches > 0 || item.SkillMatches > 0)
             .OrderByDescending(item => item.Item.Section == "Kỹ năng hồ sơ")
+            .ThenByDescending(item => item.SkillMatches)
             .ThenByDescending(item => item.Matches)
-            .ThenBy(item => item.Item.Section == "Nội dung trích từ CV")
-            .Take(9)
-            .Select((item, index) => item.Item with { Id = $"CV{index + 1}" });
-        return jobs.Select((item, index) => item with { Id = $"JOB{index + 1}" })
-            .Concat(selectedCv).ToArray();
+            .ThenBy(item => item.Item.Section == "Nội dung trích từ CV").Select(item => item.Item).ToArray();
+        var selectedCv = rankedCv.Take(version >= 3 ? 22 : 9);
+        var context = new List<AiEvidence>();
+        if (version >= 3)
+        {
+            selectedCv = selectedCv.Concat(rankedCv.Where(item => item.Section == "Học vấn").Take(2))
+                .Concat(rankedCv.Where(item => item.Section == "Kinh nghiệm").Take(2)).Distinct();
+            Add(context, "job", "Vị trí công việc", string.IsNullOrWhiteSpace(job.Position) ? job.Title : job.Position, 1);
+            var profileTitle = string.IsNullOrWhiteSpace(profile.ProfessionalTitle)
+                ? structured.SuggestedProfessionalTitle : profile.ProfessionalTitle;
+            if (!string.IsNullOrWhiteSpace(profileTitle))
+                Add(context, "cv", "Vị trí công việc", Redact(profileTitle, privateValues), 1);
+            Add(context, "job", "Khu vực", CandidateAiContext.Region(details.Location), 1);
+            Add(context, "cv", "Khu vực", CandidateAiContext.Region(profile.Address), 1);
+            Add(context, "job", "Hình thức làm việc", details.WorkMode, 1);
+            Add(context, "job", "Loại hình việc làm", details.EmploymentType, 1);
+            Add(context, "job", "Kinh nghiệm yêu cầu", details.ExperienceRequired, 1);
+            Add(context, "job", "Trình độ yêu cầu", details.EducationRequired, 1);
+        }
+        return jobs.Concat(context.Where(item => item.Source == "job"))
+            .Select((item, index) => item with { Id = $"JOB{index + 1}" })
+            .Concat(selectedCv.Concat(context.Where(item => item.Source == "cv"))
+                .Select((item, index) => item with { Id = $"CV{index + 1}" })).ToArray();
     }
 
     private static CandidateResumeStructuredData ReadCv(string? value)
@@ -112,4 +142,6 @@ internal static partial class CandidateAiEvidence
     private static partial Regex TokenPattern();
     [GeneratedRegex(@"[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:https?://|www\.)[^\s]+|(?<!\d)\+?(?:\d[\s().-]?){9,15}(?!\d)", RegexOptions.IgnoreCase)]
     private static partial Regex ContactPattern();
+    [GeneratedRegex(@"[\w.+-]+\(đ[\w.-]+\.[a-z]{2,}", RegexOptions.IgnoreCase)]
+    private static partial Regex OcrEmailPattern();
 }

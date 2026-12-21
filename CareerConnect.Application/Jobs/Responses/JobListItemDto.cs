@@ -6,6 +6,7 @@ namespace CareerConnect.Application.Jobs.Responses
         public string Title { get; set; } = string.Empty;
         public string Position { get; set; } = string.Empty;
         public string CompanyName { get; set; } = string.Empty;
+        public string? CompanyLogoUrl { get; set; }
         public string? Industry { get; set; }
         public string? CategoryName { get; set; }
         public string? Location { get; set; }

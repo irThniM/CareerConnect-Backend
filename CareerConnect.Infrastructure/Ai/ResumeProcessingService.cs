@@ -135,6 +135,11 @@ namespace CareerConnect.Infrastructure.Ai
             new("Xây dựng chính sách nhân sự", "Nhân sự", ["HR Policy Development"]),
             new("Đánh giá hiệu suất", "Nhân sự", ["Performance Management"]),
             new("Thiết kế đồ họa", "Thiết kế và sáng tạo", ["Graphic Design"]),
+            new("Định hướng nghệ thuật", "Thiết kế và sáng tạo", ["Art Direction", "Chỉ đạo nghệ thuật"]),
+            new("Sản xuất in ấn", "Thiết kế và sáng tạo", ["Print Production"]),
+            new("Sáng tạo nội dung", "Tiếp thị", ["Content Creation"]),
+            new("Quản lý dự án", "Quản lý", ["Project Management"]),
+            new("Quản lý ngân sách", "Quản lý", ["Budget Management"]),
             new("UI/UX Design", "Thiết kế và sáng tạo", ["UI UX", "User Experience Design"]),
             new("Adobe Photoshop", "Thiết kế và sáng tạo", ["Photoshop"]),
             new("Adobe Illustrator", "Thiết kế và sáng tạo", ["Illustrator"]),
@@ -221,7 +226,7 @@ namespace CareerConnect.Infrastructure.Ai
         [
             "work experience", "professional experience", "employment history", "work history",
             "career history", "experience", "work experiences", "kinh nghiệm làm việc",
-            "kinh nghiệm công tác", "quá trình làm việc", "kinh nghiệm"
+            "kinh nghiệm công tác", "quá trình làm việc", "tóm tắt sự nghiệp", "kinh nghiệm"
         ];
 
         private static readonly string[] ProjectHeadings =
@@ -335,6 +340,13 @@ namespace CareerConnect.Infrastructure.Ai
                 throw new InvalidDataException("Không trích xuất đủ nội dung chữ từ CV. Hãy kiểm tra chất lượng file hoặc tải lên PDF/DOCX có thể chọn và sao chép văn bản.");
             }
 
+            var headingLines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Take(12).Select(NormalizeForMatching).ToArray();
+            if (headingLines.Contains("bai tap thuc hanh", StringComparer.Ordinal)
+                && headingLines.Any(line => line.StartsWith("mon ", StringComparison.Ordinal)
+                    || line.StartsWith("ho va ten sinh vien ", StringComparison.Ordinal)))
+                throw new InvalidDataException("Tệp này có tiêu đề bài tập thực hành. Hãy chọn CV ứng tuyển.");
+
             if (text.Length > MaxExtractedCharacters)
             {
                 text = text[..MaxExtractedCharacters];
@@ -372,10 +384,7 @@ namespace CareerConnect.Infrastructure.Ai
             var certifications = ExtractSectionEntries(text, CertificateHeadings)
                 .Concat(ExtractEducationEntries(text).Where(IsCertificateEntry))
                 .DistinctBy(item => NormalizeForMatching(item.Title)).Take(20).ToArray();
-            var firstLines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Take(10);
-            var title = firstLines.FirstOrDefault(line => line.Length is > 4 and <= 100 && !IsSectionHeading(line)
-                && !IsContactLine(line) && Regex.IsMatch(NormalizeForMatching(line),
-                    @"\b(developer|engineer|tester|analyst|designer|accountant|recruiter|specialist|lap trinh vien|ky su|chuyen vien|nhan vien)\b"));
+            var title = ExtractSuggestedProfessionalTitle(text, suggestedFullName);
             var portfolio = Regex.Matches(text, @"https?://[^\s<>]+", RegexOptions.IgnoreCase)
                 .Select(match => match.Value.TrimEnd('.', ',', ')')).FirstOrDefault(value =>
                     Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host is "github.com" or "gitlab.com" or "behance.net");
@@ -579,8 +588,14 @@ namespace CareerConnect.Infrastructure.Ai
                 CloseInput = true, DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 2_000_000
             });
             var doc = XDocument.Load(reader);
-            var paragraphs = doc.Descendants(WordNamespace + "p")
-                .Select(paragraph => string.Concat(paragraph.Descendants(WordNamespace + "t").Select(text => text.Value)));
+            var paragraphs = doc.Descendants(WordNamespace + "p").Select(paragraph => string.Concat(
+                paragraph.Descendants().Where(element => element.Name.Namespace == WordNamespace)
+                    .Select(element => element.Name.LocalName switch
+                    {
+                        "t" => element.Value,
+                        "br" or "cr" or "tab" => " ",
+                        _ => string.Empty
+                    })));
             var text = string.Join("\n", paragraphs.Where(value => !string.IsNullOrWhiteSpace(value)));
             var needsOcr = NormalizeText(text).Length < 40;
             var collector = new PortraitCollector();
@@ -690,6 +705,16 @@ namespace CareerConnect.Infrastructure.Ai
                 .OrderBy(skill => skill.Category, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(skill => skill.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+        }
+
+        internal static string[] ReadKnownSkillNames(string text)
+        {
+            var normalized = NormalizeForMatching(text);
+            return BuiltInSkills.Where(definition => definition.Aliases.Append(definition.Name)
+                // ASP.NET alone does not establish experience with ASP.NET Core.
+                .Where(alias => definition.Name != "ASP.NET Core" || alias != "ASP.NET")
+                .Any(alias => ContainsWholePhrase(normalized, NormalizeForMatching(alias))))
+                .Select(definition => definition.Name).ToArray();
         }
 
         private static bool ContainsWholePhrase(string text, string phrase)
@@ -1071,6 +1096,39 @@ namespace CareerConnect.Infrastructure.Ai
             return null;
         }
 
+        private static string? ExtractSuggestedProfessionalTitle(string text, string? fullName)
+        {
+            var lines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Take(40).ToArray();
+            string[] labels = ["vị trí mong muốn", "chức danh mong muốn", "desired position", "desired job title", "target role"];
+            for (var index = 0; index < lines.Length; index++)
+            {
+                if (!TryGetHeadingRemainder(lines[index], labels, out var value)) continue;
+                if (string.IsNullOrWhiteSpace(value) && index + 1 < lines.Length) value = lines[index + 1];
+                if (IsTitleLine(value)) return value;
+            }
+
+            if (fullName is not null)
+            {
+                var normalizedName = NormalizeForMatching(fullName);
+                var nameIndex = Array.FindIndex(lines, line => NormalizeForMatching(CleanPossibleName(line)) == normalizedName);
+                if (nameIndex >= 0 && nameIndex + 1 < lines.Length)
+                {
+                    var title = SplitTitleAndAddress(lines[nameIndex + 1])[0];
+                    if (IsTitleLine(title) && HasRoleKeyword(title)) return title;
+                }
+            }
+
+            return lines.Take(10).Select(line => SplitTitleAndAddress(line)[0])
+                .FirstOrDefault(line => IsTitleLine(line) && HasRoleKeyword(line));
+        }
+
+        private static bool IsTitleLine(string value) =>
+            value.Length is > 4 and <= 100 && !IsSectionHeading(value) && !IsContactLine(value) && !IsIntroductorySentence(value);
+
+        private static bool HasRoleKeyword(string value) => Regex.IsMatch(NormalizeForMatching(value),
+            @"\b(developer|engineer|tester|analyst|designer|accountant|recruiter|specialist|lap trinh vien|ky su|chuyen vien|nhan vien|giam doc|truong phong)\b");
+
         private static string? ExtractSuggestedFullName(string text)
         {
             var lines = text.Split('\n', StringSplitOptions.TrimEntries);
@@ -1083,9 +1141,9 @@ namespace CareerConnect.Infrastructure.Ai
 
             var headerLines = lines
                 .Where(line => !string.IsNullOrWhiteSpace(line))
-                .Take(18)
+                .Take(40)
                 .ToArray();
-            for (var index = 0; index < headerLines.Length; index++)
+            for (var index = 0; index < Math.Min(headerLines.Length, 18); index++)
             {
                 var candidate = CleanPossibleName(headerLines[index]);
                 candidate = Regex.Replace(candidate, @"^[^\p{L}\p{N}]+", string.Empty).Trim();
@@ -1099,6 +1157,14 @@ namespace CareerConnect.Infrastructure.Ai
                 var words = candidate.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 var isUppercaseHeader = words.All(word => word.Any(char.IsLetter)
                     && word.Where(char.IsLetter).All(char.IsUpper));
+                if (isUppercaseHeader && words.Length == 2 && index + 2 < headerLines.Length
+                    && IsSectionHeading(headerLines[index + 2]))
+                {
+                    var lastWord = headerLines[index + 1];
+                    if (lastWord.Length is >= 2 and <= 20 && lastWord.All(char.IsUpper))
+                        candidate += " " + lastWord;
+                }
+
                 // OCR can lower-case a person's name even when the CV displays it
                 // correctly. A short, standalone name near the top of the CV is
                 // still a strong candidate, then FormatPersonName restores casing.
@@ -1107,6 +1173,19 @@ namespace CareerConnect.Infrastructure.Ai
                 {
                     return FormatPersonName(candidate);
                 }
+            }
+
+            // OCR can read the sidebar of a two-column CV before the name and job title.
+            for (var index = 18; index + 1 < headerLines.Length; index++)
+            {
+                var candidate = CleanPossibleName(headerLines[index]);
+                var next = NormalizeForMatching(headerLines[index + 1]);
+                if (IsLikelyPersonName(candidate) && LooksLikeTitleCaseName(candidate)
+                    && !IsLikelyRoleOrHeading(candidate) && !IsSectionHeading(candidate)
+                    && !LocationIndicatorPattern.IsMatch(candidate)
+                    && Regex.IsMatch(next, @"^(?:lap trinh vien|ky su|chuyen vien|nhan vien|(?:backend|frontend|full stack) developer)(?: [a-z0-9+#.]+){0,3}$",
+                        RegexOptions.CultureInvariant))
+                    return FormatPersonName(candidate);
             }
 
             // Some OCR layouts merge the name and job title onto one line, or
@@ -1119,14 +1198,17 @@ namespace CareerConnect.Infrastructure.Ai
                 var line = CleanPossibleName(rawLine);
                 line = Regex.Replace(line, @"^[^\p{L}\p{N}]+", string.Empty).Trim();
                 var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                for (var wordCount = Math.Min(words.Length, 5); wordCount >= 2; wordCount--)
+                if (IsIntroductorySentence(line)) continue;
+                for (var wordCount = Math.Min(words.Length - 1, 5); wordCount >= 2; wordCount--)
                 {
                     var candidate = string.Join(' ', words.Take(wordCount));
+                    var remainder = string.Join(' ', words.Skip(wordCount));
                     if (!IsLikelyPersonName(candidate)
                         || IsLikelyRoleOrHeading(candidate)
                         || IsSectionHeading(candidate)
                         || EducationInstitutionPattern.IsMatch(candidate)
-                        || candidate.Any(char.IsDigit)) continue;
+                        || candidate.Any(char.IsDigit)
+                        || !IsLikelyRoleOrHeading(remainder)) continue;
 
                     return FormatPersonName(candidate);
                 }
@@ -1192,6 +1274,11 @@ namespace CareerConnect.Infrastructure.Ai
         private static string NormalizeLocationText(string value)
         {
             var normalized = NormalizeParagraph(value).Trim('"', '\'', '“', '”', '‘', '’', '`', '!', '.', ',', ';', ':', '|', '•', '·');
+            // In some PDF layouts, a job title and the address share one extracted line.
+            var titleAndAddress = SplitTitleAndAddress(normalized);
+            if (titleAndAddress.Length == 2)
+                normalized = titleAndAddress[1];
+
             // Tesseract can interpret the location-pin icon before the address
             // as a leading "9". It is noise when followed by a ward label.
             normalized = Regex.Replace(normalized, @"^\s*\d{1,2}\s+(?=(?:phường|phuong|phương|ward)\b)", string.Empty,
@@ -1200,6 +1287,13 @@ namespace CareerConnect.Infrastructure.Ai
             normalized = Regex.Replace(normalized, @"^phương(?=\s+phú\s+an\b)", "Phường",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return NormalizeParagraph(normalized);
+        }
+
+        private static string[] SplitTitleAndAddress(string line)
+        {
+            var parts = line.Split([" - ", " – ", " — "], 2, StringSplitOptions.TrimEntries);
+            return parts.Length == 2 && IsLikelyRoleOrHeading(parts[0]) && LocationIndicatorPattern.IsMatch(parts[1])
+                ? parts : [line];
         }
 
         private static string CleanPossibleName(string value)
@@ -1216,7 +1310,11 @@ namespace CareerConnect.Infrastructure.Ai
         }
 
         private static bool IsLikelyPersonName(string value) =>
-            value.Length is >= 4 and <= 80 && HumanNamePattern.IsMatch(value);
+            value.Length is >= 4 and <= 80 && HumanNamePattern.IsMatch(value) && !IsIntroductorySentence(value);
+
+        private static bool IsIntroductorySentence(string value) =>
+            Regex.IsMatch(NormalizeForMatching(value), @"^(?:toi la|toi co|em la|em co|i am|i have|my name is)(?: |$)",
+                RegexOptions.CultureInvariant);
 
         private static bool LooksLikeTitleCaseName(string value)
         {
@@ -1235,7 +1333,8 @@ namespace CareerConnect.Infrastructure.Ai
                 "marketing executive", "business development", "accountant", "graphic designer", "student",
                 "professional summary", "career objective", "work experience", "education", "skills", "projects",
                 "liên hệ", "học vấn", "kỹ năng", "ngôn ngữ", "giới thiệu", "dự án", "chứng chỉ",
-                "hiện tại", "hiện nay", "đang làm", "hoàn thành", "tốt nghiệp", "ngày hiện tại"
+                "hiện tại", "hiện nay", "đang làm", "hoàn thành", "tốt nghiệp", "ngày hiện tại",
+                "bài tập thực hành"
             ];
             if (excluded.Any(item => normalized == NormalizeForMatching(item))) return true;
 
@@ -1244,6 +1343,7 @@ namespace CareerConnect.Infrastructure.Ai
                 "developer", "engineer", "designer", "manager", "analyst", "accountant", "marketing", "intern",
                 "assistant", "specialist", "consultant", "recruiter", "student", "sales", "executive", "technician",
                 "teacher", "nurse", "doctor", "lawyer", "tester", "programmer", "coordinator", "nhan vien",
+                "giam doc", "truong phong", "chuyen nganh",
                 "lap trinh", "ky su", "chuyen vien", "quan ly", "giao vien", "ke toan", "ban hang",
                 "dai hoc", "cao dang", "university", "college", "school", "backend", "frontend", "front end",
                 "full stack", "senior", "junior", "trainee", "internship", "software", "quality assurance",

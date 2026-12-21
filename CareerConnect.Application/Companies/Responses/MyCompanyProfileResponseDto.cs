@@ -28,5 +28,6 @@ public sealed class MyCompanyProfileResponseDto
     public string? MemberAvatarUrl { get; set; }
     public bool MemberShowEmail { get; set; }
     public bool MemberShowZalo { get; set; }
+    public bool MemberShowZaloOnJobs { get; set; }
     public bool MemberShowFacebook { get; set; }
 }

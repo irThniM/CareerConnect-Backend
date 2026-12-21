@@ -33,6 +33,7 @@ public static class MatchExplanationBuilder
         var unambiguous = required.Where(skill => !repeatedNames.Contains(skill.Name.Trim())).ToArray();
         var matched = unambiguous.Where(skill => known.Contains(skill.SkillId)).Select(skill => skill.Name.Trim()).ToArray();
         var missing = unambiguous.Where(skill => !known.Contains(skill.SkillId)).Select(skill => skill.Name.Trim()).ToArray();
+        var hasCompleteSkillCounts = required.Length > 0 && repeatedNames.Count == 0;
         var facts = new List<string>();
         if (unambiguous.Length > 0)
             facts.Add($"Danh sách kỹ năng hồ sơ hiện tại ghi nhận {matched.Length}/{unambiguous.Length} kỹ năng yêu cầu có tên rõ ràng.");
@@ -51,8 +52,9 @@ public static class MatchExplanationBuilder
         {
             // No weighted total or unmeasured education/experience/location/work-mode scores are invented.
             SemanticScore = semanticPercentage.HasValue ? Math.Clamp(semanticPercentage.Value, 0, 100) : null,
-            SkillScore = required.Length == 0 || repeatedNames.Count > 0
-                ? null : Math.Round(100m * matched.Length / required.Length, 0),
+            SkillScore = hasCompleteSkillCounts ? Math.Round(100m * matched.Length / required.Length, 0) : null,
+            MatchedSkillCount = hasCompleteSkillCounts ? matched.Length : null,
+            RequiredSkillCount = hasCompleteSkillCounts ? required.Length : null,
             MatchedSkills = matched.Take(MaximumVisibleSkillsPerGroup).ToArray(),
             MissingSkills = missing.Take(MaximumVisibleSkillsPerGroup).ToArray(),
             Explanation = string.Join(" ", facts)

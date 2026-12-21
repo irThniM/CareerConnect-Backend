@@ -2,6 +2,11 @@ namespace CareerConnect.Application.Candidates.Services
 {
     public sealed record StoredResumeAsset(string SecureUrl, string PublicId);
 
+    public interface IResumePreviewLinks
+    {
+        string CreatePreviewUrl(string publicId, string fileName);
+    }
+
     public interface IResumeStorageService
     {
         Task<StoredResumeAsset> UploadAsync(

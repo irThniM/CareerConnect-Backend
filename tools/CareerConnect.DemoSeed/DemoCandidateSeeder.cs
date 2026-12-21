@@ -30,7 +30,8 @@ internal static class DemoCandidateSeeder
             !accounts.Any(account => account.Id == candidate.UserId && account.Email == candidate.Email)))
             throw new SeedException("One or more of the original five demo candidates could not be identified by both ID and email.");
 
-        var titles = DemoCandidateFixture.All.SelectMany(fixture => fixture.Applications.Select(title => "[DEMO] " + title)).ToArray();
+        var titles = DemoCandidateFixture.All.SelectMany(fixture => fixture.Applications)
+            .SelectMany(title => new[] { title, DemoJobBuilder.LegacyTitlePrefix + title }).Distinct().ToArray();
         var jobs = await DemoJobRenewal.ForDemoCompanies(db).AsNoTracking()
             .Where(job => job.Company.LicensePdfUrl == DemoJobRenewal.GraduationLicense && job.Status == "OPEN"
                 && titles.Contains(job.Title) && employers.Contains(job.CreatedByMember.UserId))
@@ -47,7 +48,7 @@ internal static class DemoCandidateSeeder
             var candidate = candidates.Single(item => item.UserId == account.Id);
             var fixture = DemoCandidateFixture.All[account.Number - 1];
             var targets = fixture.Applications.Select(title => jobs.SingleOrDefault(job =>
-                job.OwnerId == employers[fixture.Employer - 1] && job.Title == "[DEMO] " + title)?.Id
+                job.OwnerId == employers[fixture.Employer - 1] && DemoJobBuilder.WithoutLegacyTitlePrefix(job.Title) == title)?.Id
                 ?? throw new SeedException($"The open demo job '{title}' could not be found.")).ToArray();
             return (Candidate: candidate, Account: account, Fixture: fixture, Targets: targets);
         }).ToArray();
@@ -61,9 +62,11 @@ internal static class DemoCandidateSeeder
         {
             foreach (var plan in plans)
                 Console.WriteLine($"{plan.Account.Email} | resume {(plan.Candidate.Resume is null ? "missing" : "fixture present")} | job IDs {string.Join(", ", plan.Targets)} | already applied {plan.Targets.Count(job => existingApplications.Any(item => item.JobId == job && item.CandidateProfileId == plan.Candidate.Id))}/2");
-            var backendTitle = DemoJobBuilder.Title(DemoCompany.All[0].Roles[0]);
+            var backendTitle = DemoCompany.All[0].Roles[0].Title;
+            var legacyBackendTitle = DemoJobBuilder.LegacyTitlePrefix + backendTitle;
             var backendJob = await DemoJobRenewal.ForDemoCompanies(db).AsNoTracking()
-                .Where(job => job.Title == backendTitle && job.CreatedByMember.UserId == employers[0])
+                .Where(job => (job.Title == backendTitle || job.Title == legacyBackendTitle)
+                    && job.CreatedByMember.UserId == employers[0])
                 .Select(job => new { job.Id, job.Status, job.ApplicationCount })
                 .SingleOrDefaultAsync();
             if (backendJob is not null)
@@ -133,7 +136,7 @@ internal static class DemoCandidateSeeder
         }
 
         var now = DateTime.UtcNow;
-        if (string.IsNullOrWhiteSpace(profile.FullName) || profile.FullName == $"[DEMO] Ứng viên {account.Number}")
+        if (string.IsNullOrWhiteSpace(profile.FullName) || DemoJobBuilder.WithoutLegacyTitlePrefix(profile.FullName) == $"Ứng viên {account.Number}")
             profile.FullName = fixture.Name;
         if (string.IsNullOrWhiteSpace(profile.ProfessionalTitle)) profile.ProfessionalTitle = fixture.Title;
         if (string.IsNullOrWhiteSpace(profile.Address)) profile.Address = fixture.Location;

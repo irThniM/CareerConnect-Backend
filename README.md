@@ -53,6 +53,8 @@ Check that the configured connection points at the intended database before runn
 
 The in-app inbox requires `20261119121212_AddInAppNotifications`. Apply it before enabling application submission, employer replies, and bulk notices on the updated API. Admin notices are delivered in-app and appear in the sender's inbox with the number of recipient accounts.
 
+Recruitment chat requires `20261212065720_AddRecruitmentChat`. To try it, open an active job using a candidate account, select **Nhắn nhà tuyển dụng** and send a message. The verified employer can reply from **Tin nhắn tuyển dụng** in the dashboard. The conversation is shared by active members of that company. PostgreSQL stores the history and the API sends refresh events over SSE. Events are immediate within one API process. If requests reach different processes, reconnecting reloads the saved history.
+
 See [password recovery setup](docs/PASSWORD-RECOVERY.md) for the `AddPasswordResetGrants` migration and reset email configuration.
 
 Apply `20261128085111_AddLocalEmbeddings` before starting the updated API.

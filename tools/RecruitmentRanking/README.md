@@ -2,6 +2,42 @@
 
 Mở **Doanh nghiệp → Ứng viên phù hợp**, chọn một tin đang tuyển rồi đổi **Cách xếp hạng ứng viên** sang **Mô hình học máy thử nghiệm**. Có thể chuyển qua lại hai chế độ trên cùng một tin. Điểm trên mỗi hồ sơ dùng để xếp thứ tự gợi ý. Nhà tuyển dụng vẫn quyết định có gửi lời mời hay không.
 
+## Phiên bản nhúng trong ứng dụng
+
+Hai tệp đang được backend nạp là [bộ mã hóa TF-IDF và SVD](../../CareerConnect.Infrastructure/Ai/Models/careerconnect-embedding.json) và [trọng số xếp hạng ứng viên](../../CareerConnect.Api/Ranking/candidate-ranker.json). Cả hai được tạo từ [bộ dữ liệu mở rộng](demo-judgments-expanded.json), gồm 40 hồ sơ và 65 tin giả lập. Bộ mã hóa học từ 90 văn bản (40 hồ sơ và 50 tin). Mô hình theo cặp học từ 500 nhãn của 50 tin. Tập kiểm tra đầy đủ có 15 tin và 150 nhãn. Những hồ sơ đã biết có thể xuất hiện ở cả hai tập do cách chia theo tin.
+
+Backend đưa chức danh, kỹ năng, tóm tắt, các mục kinh nghiệm, dự án, học vấn và phần văn bản CV vào [bộ tạo văn bản đầu vào](../../CareerConnect.Infrastructure/Ai/EmbeddingSourceText.cs). Phía công việc lấy tiêu đề, vị trí, kỹ năng bắt buộc, yêu cầu, mô tả và kinh nghiệm yêu cầu. [Bộ mã hóa](../../CareerConnect.Infrastructure/Ai/LocalTextEmbedding.cs) chuẩn hóa chữ, tính trọng số từ đơn, cụm hai từ và nhóm ba ký tự rồi chiếu về 24 chiều. PostgreSQL dùng pgvector để tính khoảng cách cosine. Điểm hiển thị được tính bằng `100 × (1 − khoảng cách cosine)`, giới hạn trong 0–100 và làm tròn. Phiên bản này lấy 27 làm ngưỡng điểm nội dung.
+
+Phía ứng viên, [API gợi ý việc làm](../../CareerConnect.Api/Controllers/CandidateProfileController.cs) lọc theo trạng thái tin, ngưỡng tương đồng và lĩnh vực khi có thông tin ở cả hai phía. Thứ tự mặc định ưu tiên cùng khu vực, rồi làm từ xa, rồi điểm nội dung. Phía doanh nghiệp, [API gợi ý ứng viên](../../CareerConnect.Api/Controllers/RecruitmentDiscoveryController.cs) ưu tiên số kỹ năng khớp và dùng cosine để phân hạng khi số kỹ năng khớp bằng nhau. Chế độ thử nghiệm tính `2,8475 × tỷ lệ kỹ năng khớp + 1,1196 × độ trùng chức danh`. Độ trùng chức danh là số từ chung chia cho tổng số từ khác nhau của hai chức danh sau chuẩn hóa.
+
+## Kiểm chứng trên 10 tin mới so với bản ban đầu
+
+Chọn 10 tin trong tập kiểm tra mở rộng chưa xuất hiện ở bất kỳ phần nào của bộ ban đầu. Cùng 100 cặp được gắn nhãn 0–2 được dùng cho cả hai phiên bản. Với phép đo ở ngưỡng cosine, nhãn 1 và 2 là phù hợp, nhãn 0 là không phù hợp.
+
+| Chỉ số trên cùng tập | Bản ban đầu | Bản mở rộng đang dùng |
+| --- | ---: | ---: |
+| Ngưỡng điểm nội dung | 19 | 27 |
+| Cặp phù hợp được giữ lại | 37 | 36 |
+| Cặp không phù hợp lọt qua ngưỡng | 41 | 9 |
+| Precision ở ngưỡng cosine | 47,4% | 80,0% |
+| Recall ở ngưỡng cosine | 94,9% | 92,3% |
+| NDCG@5 gợi ý việc làm sau lọc theo ngưỡng | 0,8521 | 0,9116 |
+| NDCG@5 gợi ý ứng viên, kỹ năng rồi cosine | 0,9735 | 0,9743 |
+| NDCG@5 gợi ý ứng viên, mô hình theo cặp | 0,9562 | 0,9716 |
+
+Precision là tỷ lệ cặp phù hợp trong những cặp lọt qua ngưỡng. Recall là tỷ lệ cặp phù hợp được giữ lại trong tất cả cặp phù hợp đã gắn nhãn. NDCG@5 đo chất lượng thứ tự của năm gợi ý đầu trên thang 0–1, cho trọng số cao hơn với kết quả đúng ở vị trí đầu. Hai phiên bản đều được đo ngoại tuyến bằng nhãn giả lập. Vì đã dùng 10 tin này để chọn phiên bản, cần một tập mới để kiểm chứng độc lập sau khi chọn. Phép đo chỉ dùng các cặp có nhãn, chưa đo tác động của lọc khu vực, lĩnh vực, quyền hiển thị và dữ liệu thực tế trên Neon. Trên 5 tin kiểm tra của bộ ban đầu, NDCG@5 theo hai chiều lần lượt giữ ở 0,9412 và 0,9966 sau khi cập nhật.
+
+**Ví dụ truy vết.** Trong tin `net-checkout-connectors`, vị trí tích hợp thanh toán .NET yêu cầu C#, ASP.NET Core, REST API và RabbitMQ. Hồ sơ `p21` khớp 4/4 kỹ năng, cosine 0,8280 và có nhãn 2. Hồ sơ `p02` khớp 3/4, thiếu RabbitMQ, cosine 0,4061 và có nhãn 1. Ở thứ tự mặc định của phía doanh nghiệp, `p21` xếp trước `p02` nhờ số kỹ năng khớp.
+
+Chạy lại phép đo trên các tệp mô hình đã lưu, từ thư mục backend:
+
+```powershell
+$data = 'tools/RecruitmentRanking'
+python "$data/evaluate.py" --dataset "$data/demo-judgments-expanded.json" --exclude-dataset "$data/demo-judgments.json"
+```
+
+Để đối chiếu bản cũ, chạy hai script huấn luyện với `--dataset tools/RecruitmentRanking/demo-judgments.json` và `--model` trỏ tới hai tệp riêng trong thư mục tạm. Sau đó truyền các tệp đó cho `evaluate.py` bằng `--embedding` và `--ranker`. Chương trình trả cả số cặp đúng và sai ở ngưỡng lọc và thứ tự mẫu theo từng tin. Backend cần được build lại để nạp bộ trọng số mới. [Tác vụ nền](../../CareerConnect.Api/Services/LocalEmbeddingWorker.cs) tạo lại vectơ cho các bản ghi còn mang phiên bản cũ.
+
 ## Thử nghiệm với 300 tin huấn luyện
 
 [`demo-judgments-300-train.json`](demo-judgments-300-train.json) giữ 40 hồ sơ và 65 tin của bộ mở rộng rồi thêm 250 tin giả lập vào tập huấn luyện. Tổng cộng có 315 tin, gồm **300 tin huấn luyện và 15 tin kiểm tra**. Danh sách tin kiểm tra cùng 150 nhãn của chúng được giữ nguyên để đối chiếu hai lần chạy trên cùng dữ liệu.
@@ -62,11 +98,11 @@ Mô hình học trọng số của hai tiêu chí nằm trong khoảng 0–1.
 - **Tỷ lệ kỹ năng khớp** bằng số kỹ năng yêu cầu có trong hồ sơ chia cho tổng số kỹ năng yêu cầu.
 - **Mức trùng chức danh** dùng độ tương đồng Jaccard sau khi chuẩn hóa chữ thường, bỏ dấu và tách từ. Ví dụ `C#` và `C++` là hai từ khác nhau.
 
-Trong mỗi tin huấn luyện, với hai hồ sơ được chấm khác mức, tạo vector chênh lệch giữa hồ sơ được chấm cao và hồ sơ được chấm thấp. Script tối ưu hàm mất mát logistic trên 242 chênh lệch như vậy, có phạt L2. Khi suy luận, điểm là tích vô hướng giữa vector tiêu chí của một hồ sơ và vector trọng số đã học.
+Trong mỗi tin huấn luyện, với hai hồ sơ được chấm khác mức, tạo vector chênh lệch giữa hồ sơ được chấm cao và hồ sơ được chấm thấp. Script tối ưu hàm mất mát logistic trên 1.303 chênh lệch của bộ mở rộng, có phạt L2. Khi suy luận, điểm là tích vô hướng giữa vector tiêu chí của một hồ sơ và vector trọng số đã học.
 
 Script in kết quả từng tin, thứ tự top 5 và NDCG@5 trung bình. Bộ trọng số được ghi vào `CareerConnect.Api/Ranking/candidate-ranker.json`. Chọn `--dataset` để thay dữ liệu và `--model` để lưu một bản thử riêng. Khi đưa một bộ trọng số vào API, build và chạy lại backend để nạp tài nguyên nhúng mới.
 
-## Kết quả thử nghiệm
+## Kết quả thử nghiệm ban đầu
 
 | Cách xếp trên cùng nhóm hồ sơ | NDCG@5 trung bình trên 5 tin |
 | --- | ---: |
@@ -84,12 +120,12 @@ Trên tập demo này, hai tiêu chí cho thứ tự tốt hơn đếm kỹ năn
 
 ## Embedding for candidates and jobs
 
-`train_embedding.py` huấn luyện vocab, trọng số TF-IDF và phép chiếu SVD từ 20 hồ sơ và 10 tin demo. Năm tin còn lại được giữ để đánh giá ngoài nhóm tin huấn luyện. Script dùng NumPy và chạy trên máy.
+`train_embedding.py` huấn luyện từ điển, trọng số TF-IDF và phép chiếu SVD. Mặc định script dùng bộ mở rộng gồm 40 hồ sơ và 50 tin huấn luyện, giữ riêng 15 tin để đánh giá. Script dùng NumPy và chạy trên máy.
 
 ```powershell
 python tools/RecruitmentRanking/train_embedding.py
 ```
 
-Backend nạp file `CareerConnect.Infrastructure/Ai/Models/careerconnect-embedding.json` khi chạy và biến văn bản hồ sơ hoặc tin thành vector 24 chiều. Văn bản hồ sơ lấy từ chức danh, kỹ năng, tóm tắt và nội dung nghề nghiệp đã trích từ CV. Văn bản tin lấy từ chức danh, kỹ năng, yêu cầu và mô tả. PostgreSQL/pgvector tính cosine giữa hai vector có cùng phiên bản. Ngưỡng lọc bằng 19 trên thang điểm cosine đã làm tròn, được chọn theo balanced accuracy của các cặp huấn luyện.
+Backend nạp file `CareerConnect.Infrastructure/Ai/Models/careerconnect-embedding.json` khi chạy và biến văn bản hồ sơ hoặc tin thành vector 24 chiều. PostgreSQL/pgvector tính cosine giữa hai vector có cùng phiên bản. Ngưỡng lọc được chọn dựa trên balanced accuracy của các cặp huấn luyện. Bộ mở rộng chọn ngưỡng 27 trên thang cosine đã làm tròn.
 
-Phép đo trên năm tin giữ riêng vẫn dùng tập hồ sơ demo nói trên. Muốn đo khả năng tổng quát hóa, cần thêm hồ sơ mới và nhãn phù hợp do người đánh giá độc lập chấm. Khi dùng bộ trọng số mới, build lại backend và để tác vụ nền lập chỉ mục lại dữ liệu hiện có.
+Các phép đo dùng tập hồ sơ demo nói trên. Muốn đo khả năng tổng quát hóa, cần thêm hồ sơ mới và nhãn phù hợp do người đánh giá độc lập chấm.

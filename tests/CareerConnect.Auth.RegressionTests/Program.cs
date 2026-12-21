@@ -54,6 +54,7 @@ if (args.Length == 1 && args[0] == "--review-checks")
     JobInputValidationChecks.Run();
     await BillingCallbackChecks.RunAsync();
     await CandidateEmbeddingChecks.RunAsync();
+    await DefenseDemoChecks.CheckUnstructuredCvReviewAsync();
     await ApplicationResumeSnapshotChecks.RunAsync();
     await KybVerificationChecks.RunAsync();
     Console.WriteLine("Review checks passed without starting the API or connecting to a database.");

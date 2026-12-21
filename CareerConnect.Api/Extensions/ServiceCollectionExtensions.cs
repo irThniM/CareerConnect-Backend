@@ -1,5 +1,6 @@
 ﻿using CareerConnect.Application.Admin.Responses;
 using CareerConnect.Api.Auth;
+using CareerConnect.Api.Services;
 using CareerConnect.Application.Admin.Services;
 using CareerConnect.Application.Auth.Services;
 using CareerConnect.Application.Candidates.Services;
@@ -91,6 +92,16 @@ namespace CareerConnect.Api.Extensions
             services.AddScoped<ICompanyBillingService, CompanyBillingService>();
             services.AddScoped<CandidateAiAnalysisService>();
             services.AddScoped<CandidateAiBilling>();
+            services.AddSingleton<RecruitmentChatEvents>();
+            services.AddRateLimiter(options => options.AddPolicy("recruitment-chat-send", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.User.FindFirstValue("sub") ?? "unknown",
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 30,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    })));
             services.AddHttpClient<VnpayTransactionQuery>(client => client.Timeout = TimeSpan.FromSeconds(8))
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddRateLimiter(options => options.AddPolicy("candidate-vnpay-reconcile", context =>
@@ -104,7 +115,9 @@ namespace CareerConnect.Api.Extensions
                     })));
             services.AddSingleton<ICandidateAiGenerator, CandidateAiGenerator>();
             services.AddHttpClient();
-            services.AddScoped<IResumeStorageService, CloudinaryResumeStorageService>();
+            services.AddScoped<CloudinaryResumeStorageService>();
+            services.AddScoped<IResumeStorageService>(provider => provider.GetRequiredService<CloudinaryResumeStorageService>());
+            services.AddScoped<IResumePreviewLinks>(provider => provider.GetRequiredService<CloudinaryResumeStorageService>());
             services.AddScoped<IAvatarStorageService, CloudinaryAvatarStorageService>();
             services.AddScoped<ICompanyMediaStorageService, CloudinaryCompanyMediaStorageService>();
 

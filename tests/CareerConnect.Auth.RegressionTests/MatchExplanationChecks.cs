@@ -26,7 +26,7 @@ internal static class MatchExplanationChecks
             new MatchSkillEvidence(13, "SQL") // Imported duplicate must not change the denominator.
         };
         var result = MatchExplanationBuilder.Build(68, required, new long[] { 11, 12, 99 }, sameArea: true);
-        Check(result is { SemanticScore: 68, SkillScore: 67, TotalScore: null }
+        Check(result is { SemanticScore: 68, SkillScore: 67, MatchedSkillCount: 2, RequiredSkillCount: 3, TotalScore: null }
             && result.MatchedSkills.SequenceEqual(new[] { "React", "TypeScript" })
             && result.MissingSkills.SequenceEqual(new[] { "SQL" }),
             "Canonical skill IDs yield two supported skills, one not shown in the current profile and no invented composite score.");
@@ -44,11 +44,16 @@ internal static class MatchExplanationChecks
         var sameLabelDifferentId = MatchExplanationBuilder.Build(null,
             new[] { new MatchSkillEvidence(11, "React"), new MatchSkillEvidence(21, "React") },
             new long[] { 11 });
-        Check(sameLabelDifferentId is { SkillScore: null }
+        Check(sameLabelDifferentId is { SkillScore: null, MatchedSkillCount: null, RequiredSkillCount: null }
             && sameLabelDifferentId.MatchedSkills.Count == 0
             && sameLabelDifferentId.MissingSkills.Count == 0
             && sameLabelDifferentId.Explanation?.Contains("trùng tên", StringComparison.OrdinalIgnoreCase) == true,
             "Equal display names with different catalog IDs are omitted instead of making contradictory claims.");
+        var longSkillList = Enumerable.Range(1, 30).Select(id => new MatchSkillEvidence(id, $"Skill {id}"));
+        var longMatch = MatchExplanationBuilder.Build(75, longSkillList, Enumerable.Range(1, 25).Select(id => (long)id));
+        Check(longMatch is { MatchedSkillCount: 25, RequiredSkillCount: 30 }
+            && longMatch.MatchedSkills.Count == 20,
+            "The summary counts all skills even when visible evidence is capped.");
         var areaOnly = MatchExplanationBuilder.Build(null, Array.Empty<MatchSkillEvidence>(), Array.Empty<long>(), sameArea: true);
         Check(areaOnly is { SkillScore: null, SemanticScore: null }
             && areaOnly.Explanation?.Contains("Khu vực", StringComparison.Ordinal) == true,

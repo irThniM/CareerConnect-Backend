@@ -22,6 +22,5 @@ public sealed class JobApplication
     public Resume? Resume { get; set; }
     public JobInvitation? Invitation { get; set; }
     public ICollection<ApplicationStatusHistory> StatusHistory { get; set; } = new List<ApplicationStatusHistory>();
-    public Conversation? Conversation { get; set; }
     public ICollection<InterviewSchedule> Interviews { get; set; } = new List<InterviewSchedule>();
 }

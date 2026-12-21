@@ -1,6 +1,7 @@
 using CareerConnect.Infrastructure.Ai;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
+using CareerConnect.Application.Candidates.Services;
 using CareerConnect.Domain.Common;
 using CareerConnect.Domain.Entities;
 using CareerConnect.Domain.Enums;
@@ -18,7 +19,7 @@ namespace CareerConnect.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/recruitment")]
-public sealed class RecruitmentDiscoveryController(AppDbContext db) : ControllerBase
+public sealed class RecruitmentDiscoveryController(AppDbContext db, IConfiguration configuration, IWebHostEnvironment environment) : ControllerBase
 {
     [HttpGet("visibility")]
     public async Task<IActionResult> GetVisibility(CancellationToken ct)
@@ -57,6 +58,10 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
             .Select(item => new
             {
                 item.Id, item.Status, item.CreatedAt,
+                applicationId = item.Status == "ACCEPTED"
+                    ? db.JobApplications.Where(application => application.InvitationId == item.Id && application.JobId == jobId)
+                        .Select(application => (long?)application.Id).FirstOrDefault()
+                    : null,
                 candidateName = item.CandidateProfile.RecruiterSearchEnabled || item.Status == "ACCEPTED"
                     ? item.CandidateProfile.FullName : "Ứng viên đã ẩn hồ sơ"
             }).ToListAsync(ct);
@@ -70,12 +75,14 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
         var eligibleProfiles = db.CandidateProfiles.AsNoTracking()
             .Where(item => item.RecruiterSearchEnabled && item.IsLookingForJob && item.User.Status == UserStatus.Active
                 && !db.JobApplications.Any(application => application.JobId == jobId && application.CandidateProfileId == item.Id)
-                && !db.JobInvitations.Any(invitation => invitation.JobId == jobId && invitation.CandidateProfileId == item.Id));
+                && !db.JobInvitations.Any(invitation => invitation.JobId == jobId && invitation.CandidateProfileId == item.Id
+                    && invitation.Status != "CANCELED"));
 
+        var demoCvCandidateId = await FindDemoCvCandidate(eligibleProfiles, job.Id, ct);
         if (useLearnedRanking)
         {
             var learnedCandidates = await RankWithLearnedModel(eligibleProfiles, job.Title, required, ct);
-            return Ok(new { job.Title, accepting, invitations, candidates = learnedCandidates, ranking = "learned" });
+            return Ok(new { job.Title, accepting, invitations, candidates = learnedCandidates, ranking = "learned", demoCvCandidateId });
         }
 
         var eligible = eligibleProfiles
@@ -99,7 +106,54 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
             similarity = item.Distance is double distance && double.IsFinite(distance)
                 ? (int?)Math.Round(Math.Clamp(1 - distance, 0, 1) * 100) : null
         });
-        return Ok(new { job.Title, accepting, invitations, candidates });
+        return Ok(new { job.Title, accepting, invitations, candidates, demoCvCandidateId });
+    }
+
+    [Authorize(Policy = EmployerVerificationPolicy.Name)]
+    [HttpGet("jobs/{jobId:long}/candidates/{candidateProfileId:long}/demo-cv")]
+    public async Task<IActionResult> GetDemoCv(long jobId, long candidateProfileId,
+        [FromServices] IResumeStorageService storage, CancellationToken ct)
+    {
+        if (AccountId(AccountType.Employer) is not Guid userId) return Forbid();
+        var job = await EmployerJobs(userId).SingleOrDefaultAsync(item => item.Id == jobId, ct);
+        if (job is null || !JobPublicationPolicy.IsAccepting(job, DateTime.UtcNow))
+            return NotFound();
+
+        var profiles = db.CandidateProfiles.AsNoTracking()
+            .Where(item => item.Id == candidateProfileId && item.RecruiterSearchEnabled
+                && item.IsLookingForJob && item.User.Status == UserStatus.Active);
+        if (await FindDemoCvCandidate(profiles, jobId, ct) != candidateProfileId)
+            return NotFound();
+
+        var resume = await db.Resumes.AsNoTracking()
+            .Where(item => item.CandidateProfileId == candidateProfileId && item.ContentType == "application/pdf")
+            .Select(item => new { item.CloudinaryPublicId, item.OriginalFileName })
+            .SingleOrDefaultAsync(ct);
+        if (resume is null || string.IsNullOrWhiteSpace(resume.CloudinaryPublicId))
+            return NotFound();
+        try
+        {
+            var content = await storage.DownloadAsync(resume.CloudinaryPublicId, resume.OriginalFileName, "pdf", ct);
+            Response.Headers.CacheControl = "no-store";
+            return File(content, "application/pdf", resume.OriginalFileName);
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { message = "Không tìm thấy tệp CV." });
+        }
+    }
+
+    private Task<long?> FindDemoCvCandidate(IQueryable<CandidateProfile> candidates, long jobId, CancellationToken ct)
+    {
+        var email = configuration["RecruitmentDemo:CandidateEmail"];
+        if (!environment.IsDevelopment() || configuration.GetValue<long>("RecruitmentDemo:JobId") != jobId
+            || string.IsNullOrWhiteSpace(email))
+            return Task.FromResult<long?>(null);
+
+        return candidates.Where(item => item.User.Email == email
+                && item.Resume != null && item.Resume.ContentType == "application/pdf"
+                && item.Resume.CloudinaryPublicId != "")
+            .Select(item => (long?)item.Id).FirstOrDefaultAsync(ct);
     }
 
     private static async Task<LearnedCandidate[]> RankWithLearnedModel(IQueryable<CandidateProfile> profiles,
@@ -146,6 +200,25 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
     }
 
     [Authorize(Policy = EmployerVerificationPolicy.Name)]
+    [HttpGet("jobs/{jobId:long}/applications/{applicationId:long}/cv-link")]
+    public async Task<IActionResult> GetSubmittedCvLink(long jobId, long applicationId,
+        [FromServices] IResumePreviewLinks previewLinks, CancellationToken ct)
+    {
+        if (AccountId(AccountType.Employer) is not Guid userId) return Forbid();
+        var companyJobs = EmployerJobs(userId);
+        var resume = await db.JobApplications.AsNoTracking()
+            .Where(item => item.Id == applicationId && item.JobId == jobId
+                && companyJobs.Any(job => job.Id == item.JobId))
+            .Select(item => new { item.ResumeCloudinaryPublicIdSnapshot, item.ResumeFileNameSnapshot })
+            .SingleOrDefaultAsync(ct);
+        if (resume is null || string.IsNullOrWhiteSpace(resume.ResumeCloudinaryPublicIdSnapshot))
+            return NotFound(new { message = "Không tìm thấy file CV đã nộp." });
+
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new { url = previewLinks.CreatePreviewUrl(resume.ResumeCloudinaryPublicIdSnapshot, resume.ResumeFileNameSnapshot) });
+    }
+
+    [Authorize(Policy = EmployerVerificationPolicy.Name)]
     [HttpPost("jobs/{jobId:long}/invitations")]
     public async Task<IActionResult> Invite(long jobId, InvitationInput input, CancellationToken ct)
     {
@@ -172,17 +245,30 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
             .Select(item => (long?)item.Id).FirstOrDefaultAsync(ct);
         if (!member.HasValue) return Forbid();
 
+        var invitations = db.JobInvitations.Where(item => item.JobId == jobId && item.CandidateProfileId == input.CandidateProfileId);
         if (await db.JobApplications.AnyAsync(item => item.JobId == jobId && item.CandidateProfileId == input.CandidateProfileId, ct)
-            || await db.JobInvitations.AnyAsync(item => item.JobId == jobId && item.CandidateProfileId == input.CandidateProfileId, ct))
+            || await invitations.AnyAsync(item => item.Status != "CANCELED", ct))
             return Conflict(new { message = "Ứng viên đã nộp hồ sơ hoặc đã nhận lời mời cho tin này." });
 
         var candidate = await db.CandidateProfiles.Where(item => item.Id == input.CandidateProfileId)
             .Select(item => item.UserId).SingleAsync(ct);
-        db.JobInvitations.Add(new JobInvitation
+        var now = DateTimeOffset.UtcNow;
+        var message = string.IsNullOrWhiteSpace(input.Message) ? null : input.Message.Trim();
+        // The job/profile pair is unique. Resending a canceled invitation reopens that row.
+        var reopened = await invitations.Where(item => item.Status == "CANCELED")
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Status, "PENDING")
+                .SetProperty(item => item.InvitedByMemberId, member.Value)
+                .SetProperty(item => item.Message, message)
+                .SetProperty(item => item.CreatedAt, now)
+                .SetProperty(item => item.RespondedAt, (DateTimeOffset?)null), ct);
+        if (reopened == 0)
         {
-            JobId = jobId, CandidateProfileId = input.CandidateProfileId, InvitedByMemberId = member.Value,
-            Message = string.IsNullOrWhiteSpace(input.Message) ? null : input.Message.Trim()
-        });
+            db.JobInvitations.Add(new JobInvitation
+            {
+                JobId = jobId, CandidateProfileId = input.CandidateProfileId, InvitedByMemberId = member.Value,
+                Message = message, CreatedAt = now
+            });
+        }
         db.Notifications.Add(new Notification
         {
             UserId = candidate, Type = "JOB_INVITATION", Title = "Bạn có lời mời ứng tuyển",
@@ -197,6 +283,29 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
         }
         await transaction.CommitAsync(ct);
         return NoContent();
+    }
+
+    [Authorize(Policy = EmployerVerificationPolicy.Name)]
+    [HttpPut("jobs/{jobId:long}/invitations/{invitationId:long}/cancel")]
+    public async Task<IActionResult> CancelInvitation(long jobId, long invitationId, CancellationToken ct)
+    {
+        if (AccountId(AccountType.Employer) is not Guid userId) return Forbid();
+        var companyJobs = EmployerJobs(userId).Where(job => job.Id == jobId);
+        var invitation = db.JobInvitations.Where(item => item.Id == invitationId && item.JobId == jobId
+            && companyJobs.Any(job => job.Id == item.JobId));
+        var now = DateTimeOffset.UtcNow;
+        var changed = await invitation.Where(item => item.Status == "PENDING")
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Status, "CANCELED")
+                .SetProperty(item => item.RespondedAt, now), ct);
+        if (changed == 1) return NoContent();
+
+        var status = await invitation.Select(item => item.Status).SingleOrDefaultAsync(ct);
+        return status switch
+        {
+            "CANCELED" => NoContent(),
+            null => NotFound(new { message = "Không tìm thấy lời mời cho tin này." }),
+            _ => Conflict(new { message = "Lời mời không còn chờ phản hồi." })
+        };
     }
 
     [HttpGet("invitations/me")]

@@ -116,7 +116,7 @@ def evaluate(jobs, weights):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, default=HERE / "demo-judgments.json")
+    parser.add_argument("--dataset", type=Path, default=HERE / "demo-judgments-expanded.json")
     parser.add_argument("--model", type=Path, default=HERE.parent.parent / "CareerConnect.Api" / "Ranking" / "candidate-ranker.json")
     args = parser.parse_args()
     dataset = json.loads(args.dataset.read_bytes())

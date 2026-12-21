@@ -7,6 +7,8 @@ public sealed class MatchExplanationDto
     public decimal? TotalScore { get; set; }
     public decimal? SemanticScore { get; set; }
     public decimal? SkillScore { get; set; }
+    public int? MatchedSkillCount { get; set; }
+    public int? RequiredSkillCount { get; set; }
     public decimal? ExperienceScore { get; set; }
     public decimal? EducationScore { get; set; }
     public decimal? LocationScore { get; set; }

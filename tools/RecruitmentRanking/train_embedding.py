@@ -115,7 +115,7 @@ def train(dataset):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, default=HERE / "demo-judgments.json")
+    parser.add_argument("--dataset", type=Path, default=HERE / "demo-judgments-expanded.json")
     parser.add_argument("--model", type=Path, default=HERE.parent.parent / "CareerConnect.Infrastructure" / "Ai" / "Models" / "careerconnect-embedding.json")
     args = parser.parse_args()
     model, evaluation = train(json.loads(args.dataset.read_text(encoding="utf-8")))

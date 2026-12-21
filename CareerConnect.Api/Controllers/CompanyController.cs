@@ -230,7 +230,8 @@ namespace CareerConnect.Api.Controllers // Gói vào namespace cho chuẩn
             if (member.CompanyProfile.UpdatedAt != expected) return Conflict(ProfileChanged());
 
             var visibility = ContactVisibilityPolicy.Serialize(new CompanyContactVisibility(
-                request.ShowEmail, request.ShowZalo, request.ShowFacebook));
+                request.ShowEmail, request.ShowZalo, request.ShowFacebook,
+                request.ShowZaloOnJobs ?? ContactVisibilityPolicy.Parse(member.ContactVisibility).ShowZaloOnJobs));
             var now = NextVersion(member.CompanyProfile.UpdatedAt);
             await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
             var claimed = await context.CompanyProfiles
@@ -341,6 +342,7 @@ namespace CareerConnect.Api.Controllers // Gói vào namespace cho chuẩn
                 MemberAvatarUrl = member.AvatarUrl,
                 MemberShowEmail = visible.ShowEmail,
                 MemberShowZalo = visible.ShowZalo,
+                MemberShowZaloOnJobs = visible.ShowZaloOnJobs,
                 MemberShowFacebook = visible.ShowFacebook
             };
         }

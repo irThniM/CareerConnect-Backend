@@ -214,6 +214,7 @@ namespace CareerConnect.Api.Controllers
                         Title = jobProfile.Job.Title,
                         Position = jobProfile.Job.Position,
                         CompanyName = jobProfile.Job.Company.CompanyName,
+                        CompanyLogoUrl = jobProfile.Job.Company.LogoUrl,
                         Industry = jobProfile.Job.Company.Industry,
                         CategoryName = jobProfile.Job.Category == null ? null : jobProfile.Job.Category.Name,
                         Location = jobProfile.Location,
@@ -367,6 +368,7 @@ namespace CareerConnect.Api.Controllers
             if (stale is not null) return stale;
 
             var safeFileName = NormalizeFileName(file.FileName, extension);
+            var isReplacement = profile.Resume is not null;
             var previousPublicId = profile.Resume?.CloudinaryPublicId;
             var expectedResume = ResumeVersionOf(profile.Resume);
             var previousAvatarUrl = profile.AvatarUrl;
@@ -443,7 +445,7 @@ namespace CareerConnect.Api.Controllers
                     profile.Resume = resume;
                     _context.Resumes.Add(resume);
                 }
-                await ApplyResumeProcessingResultAsync(profile, resume, processingResult, isReprocessing: false, cancellationToken);
+                await ApplyResumeProcessingResultAsync(profile, resume, processingResult, resetProfile: isReplacement, cancellationToken);
                 if (avatarAsset is not null) SetImportedAvatar(profile, avatarAsset.SecureUrl);
                 await _context.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
@@ -459,7 +461,7 @@ namespace CareerConnect.Api.Controllers
                     new { message = "CV đã tải lên nhưng chưa lưu được thông tin. Vui lòng thử lại." });
             }
 
-            if (avatarAsset is not null) await TryDeleteAvatarAsync(profile.Id, previousAvatarUrl);
+            if (profile.AvatarUrl != previousAvatarUrl) await TryDeleteAvatarAsync(profile.Id, previousAvatarUrl);
 
             if (!string.IsNullOrWhiteSpace(previousPublicId) && previousPublicId != newAsset.PublicId)
             {
@@ -532,13 +534,7 @@ namespace CareerConnect.Api.Controllers
             }
 
             var warnings = processingResult.Warnings.ToList();
-            var previousImport = ReadStructuredData(profile.Resume.StructuredData);
-            var mayReplaceAvatar = string.Equals(profile.AvatarUrl, previousImport.ImportedAvatarUrl, StringComparison.Ordinal);
-            var avatarAsset = mayReplaceAvatar
-                ? await TryUploadCvAvatarAsync(profile.Id, processingResult, warnings, cancellationToken)
-                : null;
-            if (!mayReplaceAvatar && processingResult.PortraitImageBytes is { Length: > 0 })
-                warnings.Add("Ảnh đại diện bạn đã thay được giữ nguyên khi phân tích lại CV.");
+            var avatarAsset = await TryUploadCvAvatarAsync(profile.Id, processingResult, warnings, cancellationToken);
             processingResult = processingResult with { Warnings = warnings };
             await using var transaction = await BeginImportTransactionAsync(profile.Id, null, avatarAsset?.SecureUrl, cancellationToken);
             try
@@ -549,7 +545,7 @@ namespace CareerConnect.Api.Controllers
                     await TryDeleteAvatarAsync(profile.Id, avatarAsset?.SecureUrl);
                     return Conflict(ProfileChanged());
                 }
-                await ApplyResumeProcessingResultAsync(profile, profile.Resume, processingResult, isReprocessing: true, cancellationToken);
+                await ApplyResumeProcessingResultAsync(profile, profile.Resume, processingResult, resetProfile: true, cancellationToken);
                 if (avatarAsset is not null) SetImportedAvatar(profile, avatarAsset.SecureUrl);
                 await _context.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
@@ -562,7 +558,7 @@ namespace CareerConnect.Api.Controllers
                 _logger.LogError(exception, "Failed to save reprocessed CV for profile {ProfileId}.", profile.Id);
                 return StatusCode(500, new { message = "Chưa lưu được kết quả phân tích. Hồ sơ hiện tại được giữ nguyên." });
             }
-            if (avatarAsset is not null) await TryDeleteAvatarAsync(profile.Id, previousAvatarUrl);
+            if (profile.AvatarUrl != previousAvatarUrl) await TryDeleteAvatarAsync(profile.Id, previousAvatarUrl);
             return Ok(ToResponse(profile));
         }
 
@@ -628,31 +624,20 @@ namespace CareerConnect.Api.Controllers
             if (stale is not null) return stale;
 
             var oldPublicId = profile.Resume.CloudinaryPublicId;
+            var oldAvatarUrl = profile.AvatarUrl;
             var expectedResume = ResumeVersionOf(profile.Resume);
             await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
             if (!await TryClaimProfileAsync(profile, userId, DateTime.UtcNow, expectedResume, cancellationToken))
                 return Conflict(ProfileChanged());
-            var cvSuggestedSummary = ReadStructuredData(profile.Resume.StructuredData).SuggestedSummary;
-            if (!string.IsNullOrWhiteSpace(profile.Summary)
-                && !string.IsNullOrWhiteSpace(cvSuggestedSummary)
-                && string.Equals(
-                    Regex.Replace(profile.Summary, @"\s+", " ").Trim(),
-                    Regex.Replace(cvSuggestedSummary, @"\s+", " ").Trim(),
-                    StringComparison.Ordinal))
-            {
-                // Remove the summary only when it is still exactly the text that
-                // this CV analysis inserted. A summary edited by the candidate stays.
-                profile.Summary = null;
-            }
-
-            var cvSkills = profile.Skills.Where(skill => skill.SourceType == "CV").ToList();
-            _context.CandidateSkills.RemoveRange(cvSkills);
-            foreach (var skill in cvSkills) profile.Skills.Remove(skill);
+            ClearCvProfileFields(profile);
+            _context.CandidateSkills.RemoveRange(profile.Skills.ToList());
+            profile.Skills.Clear();
             _context.Resumes.Remove(profile.Resume);
             profile.Resume = null;
             RefreshNormalizedProfileText(profile, resumeText: null);
             await _context.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            await TryDeleteAvatarAsync(profile.Id, oldAvatarUrl);
             var isResumeAttachedToApplication = await _context.JobApplications
                 .AnyAsync(application => application.ResumeCloudinaryPublicIdSnapshot == oldPublicId, cancellationToken);
             if (!isResumeAttachedToApplication)
@@ -809,8 +794,8 @@ namespace CareerConnect.Api.Controllers
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                _logger.LogWarning(exception, "CV avatar extraction/storage failed for candidate profile {ProfileId}; preserving current avatar.", profileId);
-                warnings.Add("CV đã được phân tích nhưng chưa lưu được ảnh chân dung. Ảnh đại diện hiện tại được giữ nguyên.");
+                _logger.LogWarning(exception, "CV avatar extraction/storage failed for candidate profile {ProfileId}.", profileId);
+                warnings.Add("CV đã được phân tích nhưng chưa lưu được ảnh chân dung từ tệp.");
                 return null;
             }
         }
@@ -972,10 +957,11 @@ namespace CareerConnect.Api.Controllers
             CandidateProfile profile,
             Resume resume,
             ResumeProcessingResult result,
-            bool isReprocessing,
+            bool resetProfile,
             CancellationToken cancellationToken)
         {
             var previous = ReadStructuredData(resume.StructuredData);
+            if (resetProfile) ClearCvProfileFields(profile);
             var warnings = result.Warnings.Where(item => !string.IsNullOrWhiteSpace(item)).Take(20).ToList();
             resume.ProcessingStatus = "PROCESSING";
             resume.ProcessingError = null;
@@ -992,9 +978,7 @@ namespace CareerConnect.Api.Controllers
                 .GroupBy(skill => NormalizeImportKey(skill.Name), StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
-            var previousCvSkills = profile.Skills.Where(skill => skill.SourceType == "CV").ToList();
-            _context.CandidateSkills.RemoveRange(previousCvSkills);
-            foreach (var previousSkill in previousCvSkills) profile.Skills.Remove(previousSkill);
+            var previousSkills = profile.Skills.ToDictionary(skill => skill.SkillId);
 
             var importedSkills = new List<CandidateResumeSkillDto>();
             var addedSkillIds = new HashSet<long>();
@@ -1010,20 +994,29 @@ namespace CareerConnect.Api.Controllers
                 }
                 if (!addedSkillIds.Add(skill.Id)) continue;
 
-                var candidateSkill = new CandidateSkill
+                if (previousSkills.TryGetValue(skill.Id, out var candidateSkill))
                 {
-                    CandidateProfile = profile,
-                    Skill = skill,
-                    SourceType = "CV"
-                };
-                profile.Skills.Add(candidateSkill);
-                _context.CandidateSkills.Add(candidateSkill);
+                    if (resetProfile) candidateSkill.SourceType = "CV";
+                }
+                else
+                {
+                    candidateSkill = new CandidateSkill { CandidateProfile = profile, Skill = skill, SourceType = "CV" };
+                    profile.Skills.Add(candidateSkill);
+                    _context.CandidateSkills.Add(candidateSkill);
+                }
                 importedSkills.Add(new CandidateResumeSkillDto { Name = skill.Name, Category = skill.Category ?? "Kỹ năng khác" });
+            }
+
+            foreach (var oldSkill in previousSkills.Values.Where(skill =>
+                !addedSkillIds.Contains(skill.SkillId) && (resetProfile || skill.SourceType == "CV")))
+            {
+                profile.Skills.Remove(oldSkill);
+                _context.CandidateSkills.Remove(oldSkill);
             }
 
             resume.ExtractedText = result.ExtractedText;
             resume.ExtractionMethod = result.ExtractionMethod;
-            resume.StructuredData = JsonSerializer.Serialize(new CandidateResumeStructuredData
+            var imported = new CandidateResumeStructuredData
             {
                 ExtractedSkills = importedSkills.DistinctBy(skill => skill.Name, StringComparer.OrdinalIgnoreCase).ToList(),
                 Languages = result.Languages.ToList(),
@@ -1036,38 +1029,37 @@ namespace CareerConnect.Api.Controllers
                 SuggestedProfessionalTitle = ClipImportText(result.SuggestedProfessionalTitle, 180),
                 SuggestedPortfolioUrl = NormalizeImportedUrl(result.SuggestedPortfolioUrl),
                 Warnings = warnings.Select(item => ClipImportText(item, 500)!).Distinct().Take(25).ToList(),
-                UserEditedSections = isReprocessing && previous.UserEditedSections,
-                ImportedAvatarUrl = previous.ImportedAvatarUrl,
                 TextLength = result.ExtractedText.Length,
-                WorkExperiences = isReprocessing && previous.UserEditedSections ? previous.WorkExperiences : NormalizeImportedSections(result.WorkExperiences),
-                Projects = isReprocessing && previous.UserEditedSections ? previous.Projects : NormalizeImportedSections(result.Projects),
-                Education = isReprocessing && previous.UserEditedSections ? previous.Education : NormalizeImportedSections(result.Education)
-            }, ResumeJsonOptions);
+                WorkExperiences = NormalizeImportedSections(result.WorkExperiences),
+                Projects = NormalizeImportedSections(result.Projects),
+                Education = NormalizeImportedSections(result.Education)
+            };
+            resume.StructuredData = JsonSerializer.Serialize(imported, ResumeJsonOptions);
             resume.ProcessingStatus = "COMPLETED";
             resume.ProcessingError = null;
             resume.ProcessedAt = DateTime.UtcNow;
 
-            if (CanReplaceImportedValue(profile.Summary, previous.SuggestedSummary) && !string.IsNullOrWhiteSpace(result.SuggestedSummary))
+            if (CanReplaceImportedValue(profile.Summary, previous.SuggestedSummary) && imported.SuggestedSummary is not null)
             {
-                profile.Summary = ClipImportText(result.SuggestedSummary, 700);
+                profile.Summary = imported.SuggestedSummary;
             }
 
-            if (!string.IsNullOrWhiteSpace(suggestedFullName)
-                && ((!isReprocessing && string.IsNullOrWhiteSpace(previous.SuggestedFullName)) || CanReplaceImportedValue(profile.FullName, previous.SuggestedFullName)))
+            if (suggestedFullName is not null
+                && (string.IsNullOrWhiteSpace(previous.SuggestedFullName) || CanReplaceImportedValue(profile.FullName, previous.SuggestedFullName)))
             {
                 profile.FullName = suggestedFullName;
                 profile.User.UpdatedAt = DateTimeOffset.UtcNow;
             }
 
-            if (CanReplaceImportedValue(profile.PhoneNumber, previous.SuggestedPhoneNumber) && NormalizeImportedPhone(result.SuggestedPhoneNumber) is { } phone)
+            if (CanReplaceImportedValue(profile.PhoneNumber, previous.SuggestedPhoneNumber) && imported.SuggestedPhoneNumber is not null)
             {
-                profile.PhoneNumber = phone;
+                profile.PhoneNumber = imported.SuggestedPhoneNumber;
             }
 
-            if (CanReplaceImportedValue(profile.ProfessionalTitle, previous.SuggestedProfessionalTitle) && !string.IsNullOrWhiteSpace(result.SuggestedProfessionalTitle))
-                profile.ProfessionalTitle = ClipImportText(result.SuggestedProfessionalTitle, 180);
-            if (CanReplaceImportedValue(profile.PortfolioUrl, previous.SuggestedPortfolioUrl) && NormalizeImportedUrl(result.SuggestedPortfolioUrl) is { } portfolio)
-                profile.PortfolioUrl = portfolio;
+            if (CanReplaceImportedValue(profile.ProfessionalTitle, previous.SuggestedProfessionalTitle) && imported.SuggestedProfessionalTitle is not null)
+                profile.ProfessionalTitle = imported.SuggestedProfessionalTitle;
+            if (CanReplaceImportedValue(profile.PortfolioUrl, previous.SuggestedPortfolioUrl) && imported.SuggestedPortfolioUrl is not null)
+                profile.PortfolioUrl = imported.SuggestedPortfolioUrl;
 
             var addressHasOcrIconNoise = !string.IsNullOrWhiteSpace(profile.Address)
                 && Regex.IsMatch(profile.Address, @"^\s*['""“”‘’]?\s*\d{1,2}\s+(?=(?:phường|phuong|phương|ward)\b)",
@@ -1076,13 +1068,25 @@ namespace CareerConnect.Api.Controllers
                 && Regex.IsMatch(profile.Address.Trim(), @"^(?:phường|phuong|phương|ward|quận|quan|huyện|huyen)\.?$",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if ((CanReplaceImportedValue(profile.Address, previous.SuggestedLocation) || addressHasOcrIconNoise || addressIsIncomplete)
-                && !string.IsNullOrWhiteSpace(result.SuggestedLocation))
+                && imported.SuggestedLocation is not null)
             {
-                profile.Address = ClipImportText(result.SuggestedLocation, 255);
+                profile.Address = imported.SuggestedLocation;
             }
 
             resume.UpdatedAt = DateTime.UtcNow;
-            RefreshNormalizedProfileText(profile, resume.ExtractedText, ReadStructuredData(resume.StructuredData));
+            RefreshNormalizedProfileText(profile, resume.ExtractedText, imported);
+        }
+
+        private static void ClearCvProfileFields(CandidateProfile profile)
+        {
+            if (profile.FullName.Length > 0) profile.User.UpdatedAt = DateTimeOffset.UtcNow;
+            profile.FullName = string.Empty;
+            profile.AvatarUrl = null;
+            profile.PhoneNumber = null;
+            profile.Address = null;
+            profile.ProfessionalTitle = null;
+            profile.Summary = null;
+            profile.PortfolioUrl = null;
         }
 
         private static string GetResumeProcessingErrorMessage(Exception exception) => exception switch

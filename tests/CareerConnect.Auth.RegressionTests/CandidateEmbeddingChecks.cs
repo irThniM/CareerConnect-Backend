@@ -14,6 +14,7 @@ internal static class CandidateEmbeddingChecks
 {
     public static async Task RunAsync()
     {
+        CheckSimilarityContributions();
         foreach (var current in new[] { false, true })
         {
             var writes = new EmbeddingWrite(current ? 1 : 0);
@@ -45,6 +46,52 @@ internal static class CandidateEmbeddingChecks
                 && where.Contains("\"NormalizedText\"", StringComparison.Ordinal),
                 "The real Npgsql embedding write checks both ownership and the profile version/content in its atomic predicate.");
         }
+    }
+
+    private static void CheckSimilarityContributions()
+    {
+        var encoder = LocalTextEmbedding.Instance;
+        var job = new Job
+        {
+            Title = "Backend Developer C#",
+            Position = "Lập trình viên Backend",
+            JobProfile = new JobProfile
+            {
+                JobRequirements = "Biết C# và REST API, có kinh nghiệm dùng PostgreSQL.",
+                JobDescription = "Phát triển REST API và kiểm thử các dịch vụ bằng C#.",
+                ExperienceRequired = "Một năm kinh nghiệm"
+            }
+        };
+        var profile = new CandidateProfile
+        {
+            ProfessionalTitle = "Lập trình viên",
+            Summary = "Dự án dùng C# và REST API",
+            NormalizedText = "Dự án TMDB"
+        };
+        var candidate = new Vector(encoder.Encode(EmbeddingSourceText.Candidate(profile)));
+        var stored = new Vector(encoder.Encode(EmbeddingSourceText.Job(job)));
+        var explained = encoder.ExplainJob(candidate, stored, job, profile);
+        Check(explained.Breakdown == "job-fields"
+            && explained.Contributions.Single(item => item.Key == "skills").Points == 0
+            && explained.Contributions.Single(item => item.Key == "requirements").Points != 0
+            && Math.Abs(explained.Contributions.Sum(item => item.Points) - explained.Cosine * 100) < 0.00001
+            && explained.Percentage == (int)Math.Round(Math.Clamp(explained.Cosine * 100, 0, 100)),
+            "Job-field contributions preserve the full TF-IDF normalization and sum to the recommendation score before rounding.");
+        var description = explained.Contributions.Single(item => item.Key == "description");
+        Check(description.ProfileContributions is { Length: 5 } profileParts
+            && profileParts.Single(item => item.Key == "profile-skills").Points == 0
+            && profileParts.Single(item => item.Key == "profile-summary").Points != 0
+            && Math.Abs(profileParts.Sum(item => item.Points) - description.Points) < 0.00001,
+            "Each job field can be traced to contributions from the actual profile fields.");
+        profile.Summary = "Kế toán và hóa đơn";
+        Check(encoder.ExplainJob(candidate, stored, job, profile).Contributions.All(item => item.ProfileContributions is null),
+            "A stale CV vector is not attributed to profile text that did not produce it.");
+        job.JobProfile.JobDescription = "Sắp xếp công việc tại cửa hàng, bán hàng và tiếp nhận đặt chỗ.";
+        var fallback = encoder.ExplainJob(candidate, stored, job);
+        Check(fallback.Breakdown == "dimensions" && fallback.Contributions.Length == 4
+            && Math.Abs(fallback.Contributions.Sum(item => item.Points) - explained.Cosine * 100) < 0.00001
+            && explained.Percentage == fallback.Percentage,
+            "An older job vector retains its original score and reports contributions by dimension instead of misattributing them to new text.");
     }
 
     private static void Check(bool condition, string message)

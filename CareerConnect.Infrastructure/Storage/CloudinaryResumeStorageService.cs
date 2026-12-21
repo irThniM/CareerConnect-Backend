@@ -6,7 +6,7 @@ using System.Net;
 
 namespace CareerConnect.Infrastructure.Storage
 {
-    public sealed class CloudinaryResumeStorageService : IResumeStorageService
+    public sealed class CloudinaryResumeStorageService : IResumeStorageService, IResumePreviewLinks
     {
         private readonly IConfiguration _configuration;
         private readonly IHttpClientFactory _httpClientFactory;
@@ -56,16 +56,7 @@ namespace CareerConnect.Infrastructure.Storage
             string extension,
             CancellationToken cancellationToken = default)
         {
-            var cloudinary = CreateCloudinary();
-            var expiry = DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds();
-            var downloadUrl = cloudinary.DownloadPrivate(
-                publicId,
-                attachment: true,
-                format: extension,
-                type: "authenticated",
-                expiresAt: expiry,
-                resourceType: "raw",
-                targetFilename: fileName);
+            var downloadUrl = CreatePrivateUrl(publicId, fileName, extension, attachment: true);
 
             using var response = await _httpClientFactory.CreateClient().GetAsync(
                 downloadUrl,
@@ -80,6 +71,14 @@ namespace CareerConnect.Infrastructure.Storage
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsByteArrayAsync(cancellationToken);
         }
+
+        public string CreatePreviewUrl(string publicId, string fileName) =>
+            CreatePrivateUrl(publicId, fileName, Path.GetExtension(fileName).TrimStart('.').ToLowerInvariant(), attachment: false);
+
+        private string CreatePrivateUrl(string publicId, string fileName, string extension, bool attachment) =>
+            CreateCloudinary().DownloadPrivate(publicId, attachment: attachment, format: extension,
+                type: "authenticated", expiresAt: DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeSeconds(),
+                resourceType: "raw", targetFilename: attachment ? fileName : null);
 
         public async Task DeleteAsync(string publicId, CancellationToken cancellationToken = default)
         {

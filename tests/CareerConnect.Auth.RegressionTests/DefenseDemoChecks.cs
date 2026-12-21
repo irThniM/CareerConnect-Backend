@@ -94,6 +94,8 @@ internal static partial class DefenseDemoChecks
         var candidateApplications = $"api/applications/me?jobId={jobId}";
         var discovery = $"api/recruitment/jobs/{jobId}";
 
+        await CheckRecruitmentChatAsync(http, app.Services, jobId, anToken, binhToken, employerToken);
+
         Check((await SendAsync(http, HttpMethod.Get, employerApplications, employerToken)).GetArrayLength() == 0,
             ".NET job starts with 0 applications.");
         var suggestions = (await SendAsync(http, HttpMethod.Get, discovery + "/candidates", employerToken)).GetProperty("candidates");

@@ -26,6 +26,8 @@ namespace CareerConnect.Infrastructure.Persistence
         public DbSet<JobRequiredSkill> JobRequiredSkills { get; set; }
         public DbSet<JobApplication> JobApplications { get; set; }
         public DbSet<JobInvitation> JobInvitations { get; set; }
+        public DbSet<Conversation> Conversations => Set<Conversation>();
+        public DbSet<Message> Messages => Set<Message>();
         public DbSet<JobOffer> JobOffers => Set<JobOffer>();
         public DbSet<RecruitmentPlan> RecruitmentPlans => Set<RecruitmentPlan>();
         public DbSet<EmployerSupportTicket> EmployerSupportTickets => Set<EmployerSupportTicket>();
@@ -332,7 +334,26 @@ namespace CareerConnect.Infrastructure.Persistence
                 entity.HasOne(application => application.Invitation).WithOne()
                     .HasForeignKey<JobApplication>(application => application.InvitationId)
                     .OnDelete(DeleteBehavior.SetNull);
-                entity.Ignore(application => application.Conversation);
+            });
+
+            modelBuilder.Entity<Conversation>(entity =>
+            {
+                entity.ToTable("conversations");
+                entity.HasIndex(item => new { item.CandidateUserId, item.JobId }).IsUnique();
+                entity.HasOne(item => item.Candidate).WithMany()
+                    .HasForeignKey(item => item.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(item => item.Job).WithMany()
+                    .HasForeignKey(item => item.JobId).OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<Message>(entity =>
+            {
+                entity.ToTable("messages");
+                entity.Property(item => item.Content).HasMaxLength(2000);
+                entity.HasIndex(item => new { item.ConversationId, item.Id });
+                entity.HasIndex(item => new { item.SenderUserId, item.ClientMessageId }).IsUnique();
+                entity.HasOne(item => item.Sender).WithMany()
+                    .HasForeignKey(item => item.SenderUserId).OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity<JobOffer>(entity =>

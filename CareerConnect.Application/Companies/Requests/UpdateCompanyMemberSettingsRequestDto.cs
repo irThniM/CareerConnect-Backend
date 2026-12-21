@@ -8,5 +8,6 @@ public sealed class UpdateCompanyMemberSettingsRequestDto
     public string? FacebookUrl { get; set; }
     public bool ShowEmail { get; set; }
     public bool ShowZalo { get; set; }
+    public bool? ShowZaloOnJobs { get; set; }
     public bool ShowFacebook { get; set; }
 }

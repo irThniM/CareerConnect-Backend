@@ -5,12 +5,15 @@ using CareerConnect.Infrastructure.Ai;
 internal sealed class DemoJobBuilder(
     IReadOnlyList<JobCategory> categories, IReadOnlyList<Skill> skills)
 {
-    public static string Title(DemoRole role) => "[DEMO] " + role.Title;
+    public const string LegacyTitlePrefix = "[DEMO] ";
+
+    public static string WithoutLegacyTitlePrefix(string title) =>
+        title.StartsWith(LegacyTitlePrefix, StringComparison.OrdinalIgnoreCase) ? title[LegacyTitlePrefix.Length..] : title;
 
     public Job Create(CompanyMember member, DemoCompany sample, DemoRole role)
     {
         var now = DateTime.UtcNow;
-        var title = Title(role);
+        var title = role.Title;
         var location = string.IsNullOrWhiteSpace(member.CompanyProfile.Address) ? sample.Location : member.CompanyProfile.Address;
         var category = categories.FirstOrDefault(item => sample.CategorySlugs.Contains(item.Slug)) ?? categories[0];
         var requiredSkills = skills.Where(skill => role.Skills.Contains(skill.Name, StringComparer.OrdinalIgnoreCase))
