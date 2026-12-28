@@ -52,7 +52,7 @@ namespace CareerConnect.Infrastructure.Ai
             RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         // Các bí danh giúp nhận diện cách viết khác nhau. Tên và nhóm chuẩn vẫn lấy từ skills trong Neon.
-        private static readonly SkillDefinition[] BuiltInSkills =
+        internal static readonly SkillDefinition[] BuiltInSkills =
         [
             new("C#", "Công nghệ thông tin", ["C Sharp"]),
             new(".NET", "Công nghệ thông tin", ["dotnet", ".NET Framework"]),
@@ -663,37 +663,26 @@ namespace CareerConnect.Infrastructure.Ai
             {
                 if (string.IsNullOrWhiteSpace(skill.Name)) continue;
                 var key = NormalizeForMatching(skill.Name);
-                var knownAliases = BuiltInSkills.FirstOrDefault(item => NormalizeForMatching(item.Name) == key)?.Aliases ?? [];
                 definitions[key] = new SkillDefinition(
                     skill.Name.Trim(),
                     string.IsNullOrWhiteSpace(skill.Category) ? "Kỹ năng khác" : skill.Category.Trim(),
-                    [skill.Name, .. knownAliases]);
+                    [skill.Name]);
             }
 
-            foreach (var builtIn in BuiltInSkills)
+            foreach (var builtIn in SkillMatcher.Definitions)
             {
                 var key = NormalizeForMatching(builtIn.Name);
                 if (catalogKeys.Contains(key) && !definitions.ContainsKey(key)) continue;
-                if (definitions.TryGetValue(key, out var existing))
-                {
-                    definitions[key] = existing with { Aliases = existing.Aliases.Concat(builtIn.Aliases).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
-                }
-                else
-                {
-                    definitions[key] = builtIn;
-                }
+                definitions.TryAdd(key, builtIn);
             }
 
-            var normalizedText = NormalizeForMatching(text);
+            var input = CandidateAiEvidence.RemoveContacts(text);
+            var detected = SkillMatcher.Read(input).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var found = new List<ResumeSkill>();
             foreach (var definition in definitions.Values)
             {
-                var isPresent = definition.Aliases
-                    .Append(definition.Name)
-                    .Select(NormalizeForMatching)
-                    .Where(alias => alias.Length > 0)
-                    .Distinct(StringComparer.Ordinal)
-                    .Any(alias => ContainsWholePhrase(normalizedText, alias));
+                var isPresent = detected.Contains(SkillMatcher.Label(definition.Name))
+                    || (!SkillMatcher.IsKnown(definition.Name) && SkillMatcher.ContainsLabel(input, definition.Name));
 
                 if (isPresent)
                 {
@@ -1630,6 +1619,6 @@ namespace CareerConnect.Infrastructure.Ai
             return normalized.Trim();
         }
 
-        private sealed record SkillDefinition(string Name, string Category, string[] Aliases);
+        internal sealed record SkillDefinition(string Name, string Category, string[] Aliases);
     }
 }

@@ -40,6 +40,7 @@ internal static partial class DefenseDemoChecks
                 .SequenceEqual(["matched", "partial"])
             && review.Findings.Single(finding => finding.Requirement == "Khu vực").EvidenceIds.SequenceEqual(["JOB5", "CV4"]),
             "Matching region and related job titles are reported separately from CV requirements.");
+        await CheckMatchingPolicyAsync();
     }
 
     private static async Task CheckCandidateAiAsync(HttpClient http, DemoCvReview model, DemoVnpayQuery paymentQuery, long jobId,

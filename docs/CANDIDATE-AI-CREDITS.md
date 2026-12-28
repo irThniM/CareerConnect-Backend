@@ -3,7 +3,7 @@
 ## Chạy thử
 
 - Áp dụng migration `AddCandidateAiCredits` cho cơ sở dữ liệu của môi trường đang chạy.
-- Bộ đối chiếu `careerconnect-evidence-rules-v1` chạy trong backend và dùng dữ liệu CareerConnect đã lưu.
+- Bộ đối chiếu `careerconnect-evidence-rules-v4` chạy trong backend và dùng dữ liệu CareerConnect đã lưu.
 - VNPay dùng cấu hình Sandbox hiện tại `Vnpay:TmnCode` và `Vnpay:HashSecret`. Endpoint IPN đang dùng ở `/api/company/billing/vnpay/ipn` tiếp nhận cả đơn của ứng viên. Để VNPay xác nhận thật, endpoint này phải trỏ đến bản backend mới và truy cập được qua HTTPS.
 - Nếu cần đặt URL quay lại riêng, cấu hình `Vnpay:CandidateReturnUrl`, ví dụ `http://localhost:5173/profile/ai-credits` khi chạy local. Khi để trống, backend dùng origin gửi yêu cầu đã có trong danh sách CORS.
 - Mở một tin đang tuyển bằng tài khoản ứng viên, chọn **Phân tích CV theo việc làm**, xác nhận dùng hồ sơ hiện tại và bấm **Phân tích CV**. Mở **Hồ sơ & CV → Lượt phân tích CV** để xem cửa hàng và lịch sử mua lượt.
@@ -14,7 +14,9 @@ Mỗi tài khoản có một lượt dùng thử. Hai gói Sandbox sử dụng m
 
 Đặt `Vnpay:PaymentUrl` theo URL Sandbox cấp cho merchant. Backend dùng cùng tên miền cho checkout và tra cứu QueryDR. Nếu merchant đã đổi, cần dùng cấu hình Sandbox gốc để tra cứu các đơn đã được tạo bằng merchant cũ.
 
-Backend lấy tối đa sáu kỹ năng được khai báo cho tin và đối chiếu với danh sách kỹ năng trong hồ sơ hiện tại. Mỗi kết quả ghi kỹ năng đã thấy hoặc chưa thấy trong hồ sơ và đính kèm đoạn bằng chứng. Nếu tin thiếu danh mục kỹ năng, báo cáo trích các yêu cầu để ứng viên tự đối chiếu. Hệ thống lọc thông tin liên hệ khỏi các đoạn trích trước khi lưu kết quả. Luồng xếp hạng việc làm dùng embedding riêng.
+Backend dùng chung bộ nhận diện kỹ năng với danh sách gợi ý. Từng yêu cầu được phân loại thành khớp, khớp một phần, chưa có dẫn chứng hoặc cần đối chiếu. Các đoạn được dẫn nguồn đã qua bộ lọc thông tin liên hệ. Bảng cosine có thể mở riêng để xem đóng góp của từng phần văn bản.
+
+Khi không có nội dung nghề nghiệp để đối chiếu hoặc tin chưa nêu yêu cầu, hệ thống từ chối phân tích trước bước tính lượt. Với kết quả cũ từ phiên bản 1 đến 3, hệ thống kiểm tra dấu vân tay nội dung theo phiên bản tương ứng. Nếu tìm thấy kết quả đã trả phí cho cùng bằng chứng và ngôn ngữ, hệ thống cập nhật lại theo quy tắc mới mà không trừ thêm lượt.
 
 Chỉ một phân tích đang xử lý cho mỗi tài khoản. Lượt được trừ khi đã lưu được báo cáo. Yêu cầu thất bại giữ nguyên số lượt. Chạy lại trên cùng tin, cùng bằng chứng, cùng model và ngôn ngữ trả kết quả đã lưu.
 

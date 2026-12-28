@@ -2,17 +2,22 @@ using System.Text.RegularExpressions;
 
 namespace CareerConnect.Infrastructure.Ai;
 
-internal static class CandidateAiContext
+public static class CandidateAiContext
 {
-    internal static string? Region(string? address)
+    public static bool SameArea(string? address, string? location) =>
+        Region(address) is { } home && Region(location) is { } job && AreaKey(home) == AreaKey(job);
+
+    internal static string? Region(string? address, bool legacy = false)
     {
         var area = address?.Split([',', ';', '|'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .LastOrDefault();
+            .LastOrDefault(part => legacy || CandidateAiGenerator.Normalize(part) is not ("viet nam" or "vietnam"));
         if (area is null) return null;
         return AreaKey(area) switch
         {
             "ho chi minh" or "hcm" or "hcmc" or "sai gon" => "TP. Hồ Chí Minh",
             "ha noi" or "hn" => "Hà Nội",
+            "binh duong" or "tinh binh duong" when !legacy => "Bình Dương",
+            "hai duong" or "tinh hai duong" when !legacy => "Hải Dương",
             _ when area.Length <= 45 && !area.Any(char.IsDigit) &&
                 !Regex.IsMatch(CandidateAiGenerator.Normalize(area), @"\b(duong|hem|ngo|phuong|quan|street)\b") => area,
             _ => null

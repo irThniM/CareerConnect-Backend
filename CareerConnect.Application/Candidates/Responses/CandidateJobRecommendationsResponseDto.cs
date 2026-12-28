@@ -14,9 +14,9 @@ public sealed class CandidateJobRecommendationsResponseDto
 public sealed class CandidateJobRecommendationDto
 {
     public JobListItemDto Job { get; set; } = new();
-    public int SimilarityPercentage { get; set; }
+    public int? SimilarityPercentage { get; set; }
     public bool SameArea { get; set; }
     public bool Remote { get; set; }
-    // Reserved for evidence-backed matching. Null until the explanation service is implemented.
+    public bool RelatedOnly { get; set; }
     public MatchExplanationDto? MatchExplanation { get; set; }
 }

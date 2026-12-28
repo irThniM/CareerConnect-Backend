@@ -19,7 +19,7 @@ namespace CareerConnect.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/recruitment")]
-public sealed class RecruitmentDiscoveryController(AppDbContext db, IConfiguration configuration, IWebHostEnvironment environment) : ControllerBase
+public sealed class RecruitmentDiscoveryController(AppDbContext db) : ControllerBase
 {
     [HttpGet("visibility")]
     public async Task<IActionResult> GetVisibility(CancellationToken ct)
@@ -68,8 +68,8 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db, IConfigurati
 
         if (!accepting) return Ok(new { job.Title, accepting, invitations, candidates = Array.Empty<object>() });
 
-        var required = job.JobProfile.RequiredSkills.ToDictionary(item => item.SkillId, item => item.Skill.Name);
-        var requiredIds = required.Keys.ToArray();
+        var required = SkillMatcher.Requirements(job.JobProfile.RequiredSkills.Select(item => item.Skill.Name),
+            job.JobProfile.JobRequirements);
         var version = LocalTextEmbedding.Instance.Version;
         var embedding = job.JobProfile.LocalEmbeddingVersion == version ? job.JobProfile.LocalEmbedding : null;
         var eligibleProfiles = db.CandidateProfiles.AsNoTracking()
@@ -78,126 +78,43 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db, IConfigurati
                 && !db.JobInvitations.Any(invitation => invitation.JobId == jobId && invitation.CandidateProfileId == item.Id
                     && invitation.Status != "CANCELED"));
 
-        var demoCvCandidateId = await FindDemoCvCandidate(eligibleProfiles, job.Id, ct);
-        if (useLearnedRanking)
+        var eligible = eligibleProfiles.Select(item => new
         {
-            var learnedCandidates = await RankWithLearnedModel(eligibleProfiles, job.Title, required, ct);
-            return Ok(new { job.Title, accepting, invitations, candidates = learnedCandidates, ranking = "learned", demoCvCandidateId });
-        }
-
-        var eligible = eligibleProfiles
-            .Select(item => new
-            {
-                item.Id, item.FullName, item.ProfessionalTitle,
-                MatchingCount = item.Skills.Count(skill => requiredIds.Contains(skill.SkillId)),
-                Distance = embedding == null || item.LocalEmbedding == null || item.LocalEmbeddingVersion != version
-                    ? (double?)null : item.LocalEmbedding.CosineDistance(embedding),
-                MatchingIds = item.Skills.Where(skill => requiredIds.Contains(skill.SkillId)).Select(skill => skill.SkillId).ToList()
-            });
-        var maximumDistance = 1d - LocalTextEmbedding.Instance.MinimumSimilarity / 100d;
-        var ranked = await eligible.Where(item => item.MatchingCount > 0 || item.Distance <= maximumDistance)
-            .OrderByDescending(item => item.MatchingCount).ThenBy(item => item.Distance ?? 2)
-            .ThenBy(item => item.Id).Take(30).ToListAsync(ct);
-        var candidates = ranked.Select(item => new
-        {
-            item.Id, item.FullName, item.ProfessionalTitle,
-            matchingSkills = item.MatchingIds.Select(id => required[id]).Order().ToArray(),
-            missingSkills = required.Where(skill => !item.MatchingIds.Contains(skill.Key)).Select(skill => skill.Value).Order().ToArray(),
-            similarity = item.Distance is double distance && double.IsFinite(distance)
-                ? (int?)Math.Round(Math.Clamp(1 - distance, 0, 1) * 100) : null
-        });
-        return Ok(new { job.Title, accepting, invitations, candidates, demoCvCandidateId });
-    }
-
-    [Authorize(Policy = EmployerVerificationPolicy.Name)]
-    [HttpGet("jobs/{jobId:long}/candidates/{candidateProfileId:long}/demo-cv")]
-    public async Task<IActionResult> GetDemoCv(long jobId, long candidateProfileId,
-        [FromServices] IResumeStorageService storage, CancellationToken ct)
-    {
-        if (AccountId(AccountType.Employer) is not Guid userId) return Forbid();
-        var job = await EmployerJobs(userId).SingleOrDefaultAsync(item => item.Id == jobId, ct);
-        if (job is null || !JobPublicationPolicy.IsAccepting(job, DateTime.UtcNow))
-            return NotFound();
-
-        var profiles = db.CandidateProfiles.AsNoTracking()
-            .Where(item => item.Id == candidateProfileId && item.RecruiterSearchEnabled
-                && item.IsLookingForJob && item.User.Status == UserStatus.Active);
-        if (await FindDemoCvCandidate(profiles, jobId, ct) != candidateProfileId)
-            return NotFound();
-
-        var resume = await db.Resumes.AsNoTracking()
-            .Where(item => item.CandidateProfileId == candidateProfileId && item.ContentType == "application/pdf")
-            .Select(item => new { item.CloudinaryPublicId, item.OriginalFileName })
-            .SingleOrDefaultAsync(ct);
-        if (resume is null || string.IsNullOrWhiteSpace(resume.CloudinaryPublicId))
-            return NotFound();
-        try
-        {
-            var content = await storage.DownloadAsync(resume.CloudinaryPublicId, resume.OriginalFileName, "pdf", ct);
-            Response.Headers.CacheControl = "no-store";
-            return File(content, "application/pdf", resume.OriginalFileName);
-        }
-        catch (FileNotFoundException)
-        {
-            return NotFound(new { message = "Không tìm thấy tệp CV." });
-        }
-    }
-
-    private Task<long?> FindDemoCvCandidate(IQueryable<CandidateProfile> candidates, long jobId, CancellationToken ct)
-    {
-        var email = configuration["RecruitmentDemo:CandidateEmail"];
-        if (!environment.IsDevelopment() || configuration.GetValue<long>("RecruitmentDemo:JobId") != jobId
-            || string.IsNullOrWhiteSpace(email))
-            return Task.FromResult<long?>(null);
-
-        return candidates.Where(item => item.User.Email == email
-                && item.Resume != null && item.Resume.ContentType == "application/pdf"
-                && item.Resume.CloudinaryPublicId != "")
-            .Select(item => (long?)item.Id).FirstOrDefaultAsync(ct);
-    }
-
-    private static async Task<LearnedCandidate[]> RankWithLearnedModel(IQueryable<CandidateProfile> profiles,
-        string title, IReadOnlyDictionary<long, string> required, CancellationToken ct)
-    {
-        const int limit = 30;
-        var ranker = CandidateRanker.Instance;
-        var titleTokens = CandidateRanker.TitleTokens(title);
-        var requiredIds = required.Keys.ToArray();
-        var candidates = profiles.Select(item => new
-        {
-            item.Id, item.FullName, item.ProfessionalTitle,
-            MatchingIds = item.Skills.Where(skill => requiredIds.Contains(skill.SkillId)).Select(skill => skill.SkillId).ToList()
+            item.Id, item.FullName, item.ProfessionalTitle, item.Summary,
+            Tags = item.Skills.Select(skill => skill.Skill.Name).ToList(),
+            Structured = item.Resume == null ? null : item.Resume.StructuredData,
+            Extracted = item.Resume == null ? null : item.Resume.ExtractedText,
+            Distance = embedding == null || item.LocalEmbedding == null || item.LocalEmbeddingVersion != version
+                ? (double?)null : item.LocalEmbedding.CosineDistance(embedding)
         });
 
-        var ranked = new PriorityQueue<LearnedCandidate, (double Score, long ReverseId)>();
-        await foreach (var item in candidates.AsAsyncEnumerable().WithCancellation(ct))
+        // Stream private evidence. Only job-relevant skill names leave the service.
+        var titleTokens = CandidateRanker.TitleTokens(job.Title);
+        var ranked = new PriorityQueue<RankedCandidate, (bool Supported, double Score, double Tie, long ReverseId)>();
+        await foreach (var item in eligible.AsAsyncEnumerable().WithCancellation(ct))
         {
-            var matchingIds = item.MatchingIds.ToHashSet();
-            var score = ranker.Score(matchingIds.Count, required.Count, titleTokens, item.ProfessionalTitle);
-            if (score <= 0) continue;
-
-            var priority = (score, -item.Id);
-            if (ranked.Count == limit && ranked.TryPeek(out _, out var smallest) && priority.CompareTo(smallest) <= 0)
+            var skills = SkillMatcher.Compare(required, SkillMatcher.Profile(item.Tags, item.Summary, item.Structured, item.Extracted));
+            var similarity = SkillMatcher.Similarity(item.Distance);
+            var score = useLearnedRanking
+                ? CandidateRanker.Instance.Score(skills.Matched.Length, required.Length, titleTokens, item.ProfessionalTitle)
+                : skills.Matched.Length;
+            if (useLearnedRanking ? score <= 0 : !skills.Include(similarity, LocalTextEmbedding.Instance.MinimumSimilarity))
                 continue;
-            var candidate = new LearnedCandidate(item.Id, item.FullName, item.ProfessionalTitle,
-                matchingIds.Select(id => required[id]).Order().ToArray(),
-                required.Where(skill => !matchingIds.Contains(skill.Key)).Select(skill => skill.Value).Order().ToArray(),
-                Math.Round(score, 3));
-            ranked.Enqueue(candidate, priority);
-            if (ranked.Count > limit) ranked.Dequeue();
+
+            var relatedOnly = skills.IsRelatedOnly(similarity, LocalTextEmbedding.Instance.MinimumSimilarity);
+            var priority = (!relatedOnly, score, useLearnedRanking ? 0d : -(item.Distance ?? 2), -item.Id);
+            ranked.Enqueue(new(item.Id, item.FullName, item.ProfessionalTitle, skills.Matched, skills.Missing,
+                useLearnedRanking ? null : similarity, useLearnedRanking ? Math.Round(score, 3) : null, relatedOnly), priority);
+            if (ranked.Count > 30) ranked.Dequeue();
         }
-
-        var result = new LearnedCandidate[ranked.Count];
-        for (var index = result.Length - 1; index >= 0; index--)
-            result[index] = ranked.Dequeue();
-        return result;
+        var candidates = new RankedCandidate[ranked.Count];
+        for (var index = candidates.Length - 1; index >= 0; index--)
+            candidates[index] = ranked.Dequeue();
+        return Ok(new { job.Title, accepting, invitations, candidates, ranking = useLearnedRanking ? "learned" : "current" });
     }
 
-    private sealed record LearnedCandidate(long Id, string FullName, string? ProfessionalTitle,
-        string[] MatchingSkills, string[] MissingSkills, double RankScore)
-    {
-        public int? Similarity => null;
-    }
+    private sealed record RankedCandidate(long Id, string FullName, string? ProfessionalTitle,
+        string[] MatchingSkills, string[] MissingSkills, int? Similarity, double? RankScore, bool RelatedOnly);
 
     [Authorize(Policy = EmployerVerificationPolicy.Name)]
     [HttpGet("jobs/{jobId:long}/applications/{applicationId:long}/cv-link")]

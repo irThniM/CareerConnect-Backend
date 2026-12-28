@@ -7,9 +7,8 @@ using Microsoft.EntityFrameworkCore;
 internal static class ResumeLocalSmoke
 {
     // Explicitly invoked manual smoke test. Never runs in the offline regression suite.
-    public static async Task RunAsync(string sourcePath, string outputDirectory)
+    public static async Task RunAsync(string sourcePath, string? outputDirectory)
     {
-        Directory.CreateDirectory(outputDirectory);
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(new ApplicationResumeSnapshotChecks.OfflineConnection(), options => options.UseVector())
             .AddInterceptors(new ResumeParserChecks.SkillCatalog()).Options);
@@ -20,6 +19,16 @@ internal static class ResumeLocalSmoke
         var result = await service.ProcessAsync(input, Path.GetExtension(sourcePath), cancellation.Token);
         watch.Stop();
 
+        if (outputDirectory is null)
+        {
+            // Exercise the importer and the production matcher without exporting a CV or personal details.
+            var skills = SkillMatcher.Profile(result.Skills.Select(item => item.Name), result.SuggestedSummary,
+                JsonSerializer.Serialize(new { result.Projects, result.WorkExperiences, result.Education,
+                    result.Certifications }), result.ExtractedText);
+            Console.WriteLine($"Recognized skills: {string.Join(", ", skills)}");
+            return;
+        }
+        Directory.CreateDirectory(outputDirectory);
         // Recognized document text only; never model reasoning or image bytes.
         await File.WriteAllTextAsync(Path.Combine(outputDirectory, "cv-recognized-text.txt"), result.ExtractedText,
             cancellation.Token);

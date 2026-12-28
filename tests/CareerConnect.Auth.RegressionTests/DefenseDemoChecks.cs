@@ -99,6 +99,10 @@ internal static partial class DefenseDemoChecks
         Check((await SendAsync(http, HttpMethod.Get, employerApplications, employerToken)).GetArrayLength() == 0,
             ".NET job starts with 0 applications.");
         var suggestions = (await SendAsync(http, HttpMethod.Get, discovery + "/candidates", employerToken)).GetProperty("candidates");
+        Check(suggestions.EnumerateArray().All(item => !item.TryGetProperty("extracted", out _) &&
+            !item.TryGetProperty("structured", out _) && !item.TryGetProperty("summary", out _) &&
+            !item.TryGetProperty("email", out _) && !item.TryGetProperty("resume", out _)),
+            "Suggested profiles disclose only relevant skill names, never CV text or contacts.");
         var ranking = suggestions.EnumerateArray().Select(entry =>
             (Name: entry.GetProperty("fullName").GetString(), Skills: entry.GetProperty("matchingSkills").GetArrayLength())).ToArray();
         Check(ranking.SequenceEqual(new (string? Name, int Skills)[] { ("An", 3), ("Bình", 2), ("Chi", 1) }),

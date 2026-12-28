@@ -37,10 +37,10 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
             throw new CandidateAiException(422, "Hãy cập nhật hồ sơ ứng viên trước khi phân tích.");
 
         var sources = CandidateAiEvidence.Retrieve(profile, job);
-        if (!sources.Any(item => item.Source == "cv"))
+        if (!sources.Any(SkillMatcher.IsCvEvidence))
             throw new CandidateAiException(422, "Hãy bổ sung kỹ năng, kinh nghiệm hoặc tải CV trước khi phân tích.");
-        if (!sources.Any(item => item.Source == "job"))
-            throw new CandidateAiException(422, "Tin tuyển dụng chưa có đủ yêu cầu để phân tích.");
+        if (!sources.Any(item => item.Source == "job" && item.Section is "Kỹ năng yêu cầu" or "Yêu cầu"))
+            throw new CandidateAiException(400, "Tin chưa nêu yêu cầu cụ thể để đối chiếu. Bạn chưa bị trừ lượt.");
 
         var similarity = textEmbedding is LocalTextEmbedding encoder &&
             profile.LocalEmbeddingVersion == encoder.Version && profile.LocalEmbedding is { } candidateVector &&
@@ -61,9 +61,10 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
                 .Select(item => item.ResultJson).SingleOrDefaultAsync(ct);
             if (existing is not null)
                 return new(JsonSerializer.Deserialize<AiReview>(existing, Json)!, credits, true, similarity);
-            if (generator is CandidateAiGenerator)
+            if (generator is CandidateAiGenerator && await db.CandidateAiAnalyses.AsNoTracking().AnyAsync(item =>
+                item.UserId == userId && item.JobId == jobId && item.ResultJson != null, ct))
             {
-                var legacyFingerprints = new[] { 2, 1 }.Select(version =>
+                var legacyFingerprints = new[] { 4, 3, 2, 1 }.Select(version =>
                     Fingerprint(job.Title, $"careerconnect-evidence-rules-v{version}", language,
                         CandidateAiEvidence.Retrieve(profile, job, version))).ToArray();
                 var previousId = await db.CandidateAiAnalyses.Where(item => item.UserId == userId && item.JobId == jobId

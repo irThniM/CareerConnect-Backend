@@ -75,6 +75,12 @@ if (args.Length > 0 && args[0] == "--avatar-cloudinary-smoke")
     return;
 }
 
+if (args is ["--resume-skills", var cvPath])
+{
+    await ResumeLocalSmoke.RunAsync(cvPath, null);
+    return;
+}
+
 if (args.Length > 0 && args[0] == "--resume-local-smoke")
 {
     if (args.Length != 3) throw new ArgumentException("Expected --resume-local-smoke <CV path> <output directory>.");
@@ -179,6 +185,7 @@ await ResumeParserChecks.RunAsync();
 await AvatarChecks.RunAsync();
 await FaceLocatorChecks.RunAsync();
 await MatchExplanationChecks.RunAsync();
+await DefenseDemoChecks.CheckUnstructuredCvReviewAsync();
 CompanyContactVisibilityChecks.Run();
 await CompanyMediaChecks.RunAsync();
 await AccountSettingsChecks.RunAsync();

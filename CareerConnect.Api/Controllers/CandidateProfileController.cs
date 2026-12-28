@@ -1,5 +1,4 @@
 using CareerConnect.Application.Candidates.Requests;
-using CareerConnect.Application.AiMatching.Services;
 using CareerConnect.Application.Candidates.Responses;
 using CareerConnect.Application.Candidates.Services;
 using CareerConnect.Application.Candidates.Models;
@@ -164,7 +163,10 @@ namespace CareerConnect.Api.Controllers
                 if (!await TryStoreCandidateEmbeddingAsync(profile, vector, cancellationToken))
                     return Conflict(new { message = "Hồ sơ vừa thay đổi. Hãy tải lại để dùng thông tin mới." });
             }
-            if (profile.LocalEmbedding is not { } candidateEmbedding)
+            var candidateEmbedding = profile.LocalEmbedding;
+            var skills = SkillMatcher.Profile(profile.Skills.Select(item => item.Skill.Name), profile.Summary,
+                profile.Resume?.StructuredData, profile.Resume?.ExtractedText);
+            if (candidateEmbedding is null && skills.Length == 0)
             {
                 if (filters is not null) return Ok(new CandidateJobMatchSearchResponseDto());
                 return Ok(new CandidateJobRecommendationsResponseDto
@@ -175,11 +177,8 @@ namespace CareerConnect.Api.Controllers
             }
 
             var now = DateTime.UtcNow;
-            var region = GetCandidateRegion(profile.Address);
-            var regionPattern = string.IsNullOrWhiteSpace(region) ? null : CreateIlikePattern(region);
             var jobsQuery = _context.JobProfiles
                 .AsNoTracking()
-                .Where(jobProfile => jobProfile.LocalEmbedding != null && jobProfile.LocalEmbeddingVersion == version)
                 .Where(jobProfile => jobProfile.Job.Status == "OPEN"
                     && jobProfile.Job.Company.Status == "ACTIVE"
                     && (jobProfile.Job.ApplicationDeadline ?? jobProfile.Job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays)) > now);
@@ -188,21 +187,6 @@ namespace CareerConnect.Api.Controllers
             {
                 var eligibleJobs = JobService.ApplySearchFilters(_context.Jobs, filters).Select(job => job.Id);
                 jobsQuery = jobsQuery.Where(jobProfile => eligibleJobs.Contains(jobProfile.JobId));
-            }
-
-            if (regionPattern is not null)
-            {
-                jobsQuery = jobsQuery
-                    .OrderByDescending(jobProfile => jobProfile.WorkMode == "REMOTE"
-                        || EF.Functions.ILike(jobProfile.Location ?? string.Empty, regionPattern, "\\"))
-                    .ThenByDescending(jobProfile => jobProfile.WorkMode == "REMOTE")
-                    .ThenBy(jobProfile => jobProfile.LocalEmbedding!.CosineDistance(candidateEmbedding));
-            }
-            else
-            {
-                jobsQuery = jobsQuery
-                    .OrderByDescending(jobProfile => jobProfile.WorkMode == "REMOTE")
-                    .ThenBy(jobProfile => jobProfile.LocalEmbedding!.CosineDistance(candidateEmbedding));
             }
 
             var matches = await jobsQuery
@@ -228,51 +212,62 @@ namespace CareerConnect.Api.Controllers
                         ApplicationDeadline = jobProfile.Job.ApplicationDeadline ?? jobProfile.Job.CreatedAt.AddDays(JobPublicationPolicy.PublicationDays),
                         CreatedAt = jobProfile.Job.CreatedAt,
                     },
-                    RequiredSkillFacts = jobProfile.RequiredSkills
-                        .Select(requiredSkill => new { requiredSkill.SkillId, requiredSkill.Skill.Name })
-                        .OrderBy(skill => skill.Name)
+                    RequiredSkillNames = jobProfile.RequiredSkills
+                        .Select(requiredSkill => requiredSkill.Skill.Name)
+                        .OrderBy(name => name)
                         .ToList(),
-                    Distance = jobProfile.LocalEmbedding!.CosineDistance(candidateEmbedding),
-                    SameArea = regionPattern != null
-                        && EF.Functions.ILike(jobProfile.Location ?? string.Empty, regionPattern, "\\"),
+                    Distance = candidateEmbedding == null || jobProfile.LocalEmbedding == null || jobProfile.LocalEmbeddingVersion != version
+                        ? (double?)null : jobProfile.LocalEmbedding.CosineDistance(candidateEmbedding),
                     Remote = jobProfile.WorkMode == "REMOTE",
                     JobDescription = jobProfile.JobDescription,
                     JobRequirements = jobProfile.JobRequirements
                 })
                 .ToListAsync(cancellationToken);
 
-            // Reuse the same catalog-backed skill facts for the existing job DTO and its
-            // explanation. This changes neither the vector query nor the ranking rules.
             foreach (var match in matches)
-                match.Job.RequiredSkills = match.RequiredSkillFacts.Select(skill => skill.Name).ToList();
+                match.Job.RequiredSkills = match.RequiredSkillNames;
 
             var candidateDomain = InferCareerDomain(profile.ProfessionalTitle)
-                ?? InferCareerDomain(string.Join(" ", profile.Skills.Select(skill => skill.Skill.Name)))
+                ?? InferCareerDomain(string.Join(" ", skills))
                 ?? InferCareerDomain(profile.Summary)
                 ?? InferCareerDomain(profile.Resume?.ExtractedText);
             var minimumSimilarityPercentage = _textEmbedding.MinimumSimilarity;
             var relevantMatches = matches
-                .Select(match => new
+                .Select(match =>
                 {
-                    match.Job,
-                    match.RequiredSkillFacts,
-                    SimilarityPercentage = (int)Math.Round(Math.Clamp((1d - match.Distance) * 100d, 0d, 100d)),
-                    match.SameArea,
-                    match.Remote,
-                    JobDomain = InferCareerDomain(match.Job.Title + " " + match.Job.Position)
-                        ?? InferCareerDomain(match.Job.CategoryName)
-                        ?? InferCareerDomain(match.Job.Industry)
-                        ?? InferCareerDomain(string.Join(" ", match.Job.RequiredSkills))
-                        ?? InferCareerDomain(match.JobDescription + " " + match.JobRequirements)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var required = SkillMatcher.Requirements(match.Job.RequiredSkills, match.JobRequirements);
+                    var comparison = SkillMatcher.Compare(required, skills);
+                    var similarity = SkillMatcher.Similarity(match.Distance);
+                    return new
+                    {
+                        match.Job,
+                        Skills = comparison,
+                        SimilarityPercentage = similarity,
+                        RelatedOnly = comparison.IsRelatedOnly(similarity, minimumSimilarityPercentage),
+                        SameArea = CandidateAiContext.SameArea(profile.Address, match.Job.Location),
+                        match.Remote,
+                        JobDomain = InferCareerDomain(match.Job.Title + " " + match.Job.Position)
+                            ?? InferCareerDomain(match.Job.CategoryName)
+                            ?? InferCareerDomain(string.Join(" ", required))
+                            ?? InferCareerDomain(match.JobDescription + " " + match.JobRequirements)
+                            ?? InferCareerDomain(match.Job.Industry)
+                    };
                 })
-                .Where(match => match.SimilarityPercentage >= minimumSimilarityPercentage)
+                .Where(match => match.Skills.Include(match.SimilarityPercentage, minimumSimilarityPercentage))
+                // The full list offers a separate exploratory view. Compact widgets show supported matches only.
+                .Where(match => !match.RelatedOnly || (limit <= 0 && (filters is null || match.Skills.Count == 0)))
                 .Where(match => candidateDomain is null || match.JobDomain is null || match.JobDomain == candidateDomain)
                 .ToList();
 
             var orderedMatches = newestFirst
                 ? relevantMatches.OrderByDescending(match => match.Job.CreatedAt).ThenByDescending(match => match.Job.Id)
-                : relevantMatches.OrderBy(match => match.SameArea ? 0 : match.Remote ? 1 : 2)
-                    .ThenByDescending(match => match.SimilarityPercentage);
+                : relevantMatches.OrderBy(match => match.RelatedOnly)
+                    .ThenByDescending(match => match.Skills.Coverage)
+                    .ThenByDescending(match => match.Skills.Matched.Length)
+                    .ThenBy(match => match.SameArea ? 0 : match.Remote ? 1 : 2)
+                    .ThenByDescending(match => match.SimilarityPercentage)
+                    .ThenByDescending(match => match.Job.Id);
 
             if (filters is not null)
             {
@@ -308,10 +303,8 @@ namespace CareerConnect.Api.Controllers
                     SimilarityPercentage = match.SimilarityPercentage,
                     SameArea = match.SameArea,
                     Remote = match.Remote,
-                    MatchExplanation = MatchExplanationBuilder.Build(match.SimilarityPercentage,
-                        match.RequiredSkillFacts.Select(skill => new MatchSkillEvidence(skill.SkillId, skill.Name)),
-                        profile.Skills.Select(skill => skill.SkillId),
-                        regionPattern is null ? null : match.SameArea, match.Remote)
+                    RelatedOnly = match.RelatedOnly,
+                    MatchExplanation = match.Skills.Explain(match.SimilarityPercentage)
                 }).ToList(),
                 Message = relevantMatches.Count == 0
                     ? "Chưa có tin tuyển dụng nào đạt mức độ liên quan phù hợp với hồ sơ của bạn."
@@ -1113,13 +1106,6 @@ namespace CareerConnect.Api.Controllers
             return true;
         }
 
-        private static string? GetCandidateRegion(string? address)
-        {
-            if (string.IsNullOrWhiteSpace(address)) return null;
-            var parts = address.Split([',', ';', '|'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            return parts.Length == 0 ? null : parts[^1];
-        }
-
         private static string? InferCareerDomain(string? value)
         {
             if (string.IsNullOrWhiteSpace(value)) return null;
@@ -1177,9 +1163,6 @@ namespace CareerConnect.Api.Controllers
             return Regex.IsMatch(text, $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(normalizedTerm)}(?![\p{{L}}\p{{N}}])",
                 RegexOptions.CultureInvariant);
         }
-
-        private static string CreateIlikePattern(string value) =>
-            $"%{value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%";
 
         private static string BuildNormalizedProfileText(
             CandidateProfile profile,

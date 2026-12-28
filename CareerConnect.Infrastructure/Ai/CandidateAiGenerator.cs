@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CareerConnect.Infrastructure.Ai;
 
@@ -12,85 +13,92 @@ public interface ICandidateAiGenerator
 /// <summary>Creates a reproducible CV review from explicit job requirements and stored evidence.</summary>
 public sealed class CandidateAiGenerator : ICandidateAiGenerator
 {
-    public string Model => "careerconnect-evidence-rules-v3";
+    public string Model => "careerconnect-evidence-rules-v5";
 
     public Task<AiReview> GenerateAsync(string jobTitle, AiEvidence[] sources, string language, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var english = language == "English";
-        var cv = sources.Where(source => source.Source == "cv" && source.Section is not ("Khu vực" or "Vị trí công việc"))
-            .OrderBy(source => source.Section == "Kỹ năng hồ sơ")
-            .Select(source => (Source: source, Skills: ResumeProcessingService.ReadKnownSkillNames(source.Text)))
-            .ToArray();
-        var describedRequirements = sources.Where(item => item.Source == "job" && item.Section == "Yêu cầu").ToArray();
-        var describedSkills = describedRequirements.SelectMany(item => ResumeProcessingService.ReadKnownSkillNames(item.Text)).ToHashSet();
-        var requirements = sources.Where(source => source.Source == "job" && source.Section == "Kỹ năng yêu cầu")
-            .DistinctBy(source => Normalize(source.Text))
-            .Where(source => !ResumeProcessingService.ReadKnownSkillNames(source.Text).Any(describedSkills.Contains));
+        // Split for review only, preserving original citations and billing inputs.
+        static IEnumerable<AiEvidence> Split(AiEvidence item) =>
+            Regex.Split(item.Text, @"(?<=[.!?])\s+(?=[\p{Lu}\d])").Select(text => item with { Text = text });
+        static bool Supports(AiEvidence item)
+        {
+            if (item.Section is "Dự án" or "Kinh nghiệm" or "Chứng chỉ") return true;
+            if (item.Section is not ("Nội dung trích từ CV" or "Tóm tắt hồ sơ")) return false;
+            var text = Normalize(item.Text);
+            return !Regex.IsMatch(text, @"^(ky nang|skills?|muc tieu|yeu cau|mong muon)\b") &&
+                Regex.IsMatch(text, @"\b(xay dung|trien khai|tich hop|ket noi|phat trien|lap trinh|kiem thu|bao tri|built|implemented|developed|integrated|tested)\b");
+        }
+        var requirements = sources.Where(item => item.Source == "job" && item.Section is "Yêu cầu" or "Kỹ năng yêu cầu").ToArray();
+        var required = SkillMatcher.Skills(requirements);
+        var described = requirements.Where(item => item.Section == "Yêu cầu").SelectMany(Split).ToArray();
+        var links = sources.Where(SkillMatcher.IsCvEvidence).SelectMany(Split)
+            .SelectMany(item => SkillMatcher.Names(item).Select(name => new SkillSource(name, item.Id, Supports(item))))
+            .Where(link => required.Contains(link.Name, StringComparer.OrdinalIgnoreCase))
+            .OrderByDescending(link => link.Supported)
+            .DistinctBy(link => link.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        var cv = links.Where(link => link.Supported)
+            .ToDictionary(link => link.Name, link => link.SourceId, StringComparer.OrdinalIgnoreCase);
+        var comparison = SkillMatcher.Compare(required, cv.Keys);
+        var describedSkills = SkillMatcher.Skills(described).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var findings = new List<AiFinding>();
-        foreach (var required in requirements)
+        var tags = requirements.Where(item => item.Section == "Kỹ năng yêu cầu")
+            .DistinctBy(item => SkillMatcher.Label(item.Text), StringComparer.OrdinalIgnoreCase)
+            .Where(item => !describedSkills.Contains(SkillMatcher.Label(item.Text)));
+        foreach (var source in tags.Concat(described))
         {
-            var skill = Normalize(required.Text);
-            var canonical = ResumeProcessingService.ReadKnownSkillNames(required.Text);
-            var evidence = cv.FirstOrDefault(item =>
-                item.Skills.Intersect(canonical).Any() ||
-                item.Source.Section == "Kỹ năng hồ sơ" &&
-                item.Source.Text.Split(',', StringSplitOptions.TrimEntries).Any(value => Normalize(value) == skill)).Source;
-            findings.Add(evidence is not null
-                ? new("matched", Clip(required.Text), english ? "The cited profile or CV excerpt mentions this skill." : "Đoạn trích từ hồ sơ hoặc CV có ghi nhận kỹ năng này.",
-                    [required.Id, evidence.Id], Recorded: [required.Text], ToReview: [])
-                : new("not_recorded", Clip(required.Text), english ? "The available skill list does not record this requirement." : "Danh sách kỹ năng hiện có chưa ghi nhận yêu cầu này.",
-                    [required.Id], Recorded: [], ToReview: [required.Text]));
-        }
-
-        if (describedRequirements.Length > 0 || findings.Count == 0)
-        {
-            foreach (var source in (describedRequirements.Length == 0
-                ? sources.Where(item => item.Source == "job" && item.Section == "Công việc").Take(4) : describedRequirements))
+            ct.ThrowIfCancellationRequested();
+            var skills = SkillMatcher.Names(source);
+            var recorded = skills.Where(cv.ContainsKey).ToArray();
+            var missing = skills.Where(skill => !cv.ContainsKey(skill)).ToList();
+            var text = Normalize(source.Text).TrimEnd('.', '!');
+            var simple = source.Section == "Kỹ năng yêu cầu" || SkillMatcher.IsSkillList(text);
+            var alternative = skills.Length == 2 && simple && Regex.IsMatch(text, @"\b(hoac|or)\b") &&
+                !Regex.IsMatch(text, @"\b(va|and)\b");
+            if (alternative && recorded.Length > 0) missing.Clear();
+            if (Regex.Match(source.Text, @"\b\d+\+?\s*(năm|tháng|nam|thang|years?|months?)\b", RegexOptions.IgnoreCase) is { Success: true } duration)
             {
-                var skills = ResumeProcessingService.ReadKnownSkillNames(source.Text);
-                var cited = skills.Select(skill =>
-                    (Skill: skill, Evidence: cv.FirstOrDefault(item => item.Skills.Contains(skill)).Source))
-                    .Where(item => item.Evidence is not null).ToArray();
-                var recorded = cited.Select(item => item.Skill).ToArray();
-                var unrecorded = skills.Except(recorded).ToList();
-                var standalone = skills.Length == 1 && Normalize(source.Text.TrimEnd('.')) == Normalize(skills[0]);
-                var normalized = Normalize(source.Text);
-                if (System.Text.RegularExpressions.Regex.Match(source.Text, @"\b\d+\s*(năm|tháng|years?|months?)\b",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } duration)
-                    unrecorded.Add(english ? $"Evidence of the stated duration ({duration.Value})"
-                        : $"Dẫn chứng về thời gian kinh nghiệm ({duration.Value})");
-                if (normalized.Contains("thiet ke co so du lieu") || normalized.Contains("database design"))
-                    unrecorded.Add(english ? "Database-design project or experience" : "Dự án hoặc kinh nghiệm thiết kế cơ sở dữ liệu");
-                if (normalized.Contains("doc hieu") && normalized.Contains("tieng anh"))
-                    unrecorded.Add(english ? "Reading technical documentation in English" : "Khả năng đọc hiểu tài liệu kỹ thuật tiếng Anh");
-                if (!standalone && unrecorded.Count == 0)
-                    unrecorded.Add(english ? "Scope and other conditions in the original requirement" : "Phạm vi sử dụng và các điều kiện trong yêu cầu gốc");
-
-                if (normalized.Contains("co so du lieu quan he tuong duong"))
-                {
-                    unrecorded.Remove("PostgreSQL");
-                    unrecorded.Add(english ? "Experience with PostgreSQL or an equivalent relational database" : "Kinh nghiệm với PostgreSQL hoặc cơ sở dữ liệu quan hệ tương đương");
-                }
-                var status = cited.Length == 0 ? "not_recorded" : standalone ? "matched" : "partial";
-                findings.Add(new(status, source.Text, "",
-                    [source.Id, .. cited.Select(item => item.Evidence!.Id).Distinct()],
-                    Recorded: recorded, ToReview: unrecorded.ToArray()));
+                var value = duration.Value;
+                missing.Add(english ? $"Document the required duration of {value}" : $"Dẫn chứng về thời gian kinh nghiệm {value}");
             }
-        }
-        findings.AddRange(CandidateAiContext.Compare(sources, english));
-        if (findings.Count == 0) throw new InvalidDataException("A CV review requires job evidence.");
+            if (text.Contains("thiet ke co so du lieu") || text.Contains("database design"))
+                missing.Add(english ? "A database design project" : "Dự án hoặc kinh nghiệm thiết kế cơ sở dữ liệu");
+            if (text.Contains("doc hieu") && text.Contains("tieng anh"))
+                missing.Add(english ? "Reading technical documentation in English" : "Khả năng đọc hiểu tài liệu kỹ thuật tiếng Anh");
+            if (text.Contains("co so du lieu quan he tuong duong") && !cv.ContainsKey("PostgreSQL"))
+            {
+                missing.Remove("PostgreSQL");
+                missing.Add(english ? "Check equivalent relational database experience" : "Đối chiếu kinh nghiệm với hệ quản trị quan hệ tương đương PostgreSQL");
+            }
+            if (skills.Length == 0 || (!simple && missing.Count == 0))
+                missing.Add(source.Text);
 
-        var matched = findings.Count(finding => finding.Status == "matched");
-        var partial = findings.Count(finding => finding.Status == "partial");
+            var status = skills.Length == 0 ? "needs_review" : recorded.Length == 0 ? "not_recorded"
+                : simple && missing.Count == 0 ? "matched" : "partial";
+            var comment = status == "needs_review"
+                ? english ? "Check this condition manually against your CV." : "Cần đối chiếu trực tiếp điều kiện này với CV."
+                : status == "partial" && missing.Contains(source.Text)
+                    ? english ? "Check the level and scope of your experience." : "Đã tìm thấy tên kỹ năng. Cần kiểm tra thêm mức độ và phạm vi sử dụng."
+                    : "";
+            findings.Add(new(status, source.Text, comment,
+                [source.Id, .. recorded.Select(skill => cv[skill]).Distinct()],
+                Recorded: recorded, ToReview: missing.ToArray()));
+        }
+        if (requirements.Length == 0) throw new InvalidDataException("A CV review requires job requirements.");
+        findings.AddRange(CandidateAiContext.Compare(sources, english));
+
+        var matched = findings.Count(finding => finding.Kind == "requirement" && finding.Status == "matched");
+        var partial = findings.Count(finding => finding.Kind == "requirement" && finding.Status == "partial");
         var summary = english ? $"CV and profile review for {jobTitle}." : $"Đối chiếu CV và hồ sơ với vị trí {jobTitle}.";
         var suggestions = matched + partial == 0
             ? new[] { english ? "Add relevant projects or skills you can substantiate." : "Bổ sung dự án hoặc kỹ năng liên quan mà bạn có thể minh chứng." }
             : new[] { english ? "Link the recorded skills to specific project outcomes in your CV."
                 : "Gắn các kỹ năng đã ghi nhận với kết quả cụ thể trong mục dự án của CV." };
         var citations = findings.SelectMany(finding => finding.EvidenceIds).ToHashSet(StringComparer.Ordinal);
+        citations.UnionWith(links.Select(link => link.SourceId));
         return Task.FromResult(new AiReview(summary, findings.ToArray(), suggestions,
-            sources.Where(source => citations.Contains(source.Id)).ToArray()));
+            sources.Where(source => citations.Contains(source.Id)).ToArray(), comparison, links));
     }
 
     internal static string Normalize(string value)
@@ -98,6 +106,4 @@ public sealed class CandidateAiGenerator : ICandidateAiGenerator
         var normalized = value.Trim().ToLowerInvariant().Replace('đ', 'd').Normalize(NormalizationForm.FormD);
         return string.Concat(normalized.Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark));
     }
-
-    private static string Clip(string text) => text[..Math.Min(text.Length, 200)];
 }
