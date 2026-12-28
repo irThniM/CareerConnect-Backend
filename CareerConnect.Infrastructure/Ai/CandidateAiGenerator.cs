@@ -13,7 +13,7 @@ public interface ICandidateAiGenerator
 /// <summary>Creates a reproducible CV review from explicit job requirements and stored evidence.</summary>
 public sealed class CandidateAiGenerator : ICandidateAiGenerator
 {
-    public string Model => "careerconnect-evidence-rules-v5";
+    public string Model => "careerconnect-evidence-rules-v6";
 
     public Task<AiReview> GenerateAsync(string jobTitle, AiEvidence[] sources, string language, CancellationToken ct)
     {
@@ -53,7 +53,9 @@ public sealed class CandidateAiGenerator : ICandidateAiGenerator
             var recorded = skills.Where(cv.ContainsKey).ToArray();
             var missing = skills.Where(skill => !cv.ContainsKey(skill)).ToList();
             var text = Normalize(source.Text).TrimEnd('.', '!');
-            var simple = source.Section == "Kỹ năng yêu cầu" || SkillMatcher.IsSkillList(text);
+            // Only remove linking words. Keep qualifications, durations and other constraints.
+            var technicalList = Regex.Replace(text, @"\b(phat trien|tich hop|lap trinh|bang|develop using|integrate|using)\b", " ");
+            var simple = source.Section == "Kỹ năng yêu cầu" || SkillMatcher.IsSkillList(technicalList);
             var alternative = skills.Length == 2 && simple && Regex.IsMatch(text, @"\b(hoac|or)\b") &&
                 !Regex.IsMatch(text, @"\b(va|and)\b");
             if (alternative && recorded.Length > 0) missing.Clear();
@@ -71,16 +73,21 @@ public sealed class CandidateAiGenerator : ICandidateAiGenerator
                 missing.Remove("PostgreSQL");
                 missing.Add(english ? "Check equivalent relational database experience" : "Đối chiếu kinh nghiệm với hệ quản trị quan hệ tương đương PostgreSQL");
             }
-            if (skills.Length == 0 || (!simple && missing.Count == 0))
-                missing.Add(source.Text);
+            if (text.Contains("sinh vien"))
+                missing.Add(english ? "Confirm student status and field of study." : "Đối chiếu tình trạng sinh viên và ngành học với mục Học vấn.");
+            if (text.Contains("du an") && skills.Length > 0 &&
+                !sources.Any(item => item.Source == "cv" && item.Section == "Dự án" &&
+                    skills.All(name => SkillMatcher.Names(item).Contains(name, StringComparer.OrdinalIgnoreCase))))
+                missing.Add(english ? "Check which project used these skills together." : "Kiểm tra dự án nào đã sử dụng các kỹ năng này cùng nhau.");
+            if (skills.Length == 0) missing.Add(source.Text);
+            else if (!simple && missing.Count == 0)
+                missing.Add(english ? "Check the scope of work beyond the listed skills." : "Đối chiếu phạm vi công việc ngoài các kỹ năng đã ghi nhận.");
 
             var status = skills.Length == 0 ? "needs_review" : recorded.Length == 0 ? "not_recorded"
                 : simple && missing.Count == 0 ? "matched" : "partial";
             var comment = status == "needs_review"
                 ? english ? "Check this condition manually against your CV." : "Cần đối chiếu trực tiếp điều kiện này với CV."
-                : status == "partial" && missing.Contains(source.Text)
-                    ? english ? "Check the level and scope of your experience." : "Đã tìm thấy tên kỹ năng. Cần kiểm tra thêm mức độ và phạm vi sử dụng."
-                    : "";
+                : "";
             findings.Add(new(status, source.Text, comment,
                 [source.Id, .. recorded.Select(skill => cv[skill]).Distinct()],
                 Recorded: recorded, ToReview: missing.ToArray()));

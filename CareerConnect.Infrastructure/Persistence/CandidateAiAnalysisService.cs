@@ -64,7 +64,7 @@ public sealed class CandidateAiAnalysisService(AppDbContext db, ICandidateAiGene
             if (generator is CandidateAiGenerator && await db.CandidateAiAnalyses.AsNoTracking().AnyAsync(item =>
                 item.UserId == userId && item.JobId == jobId && item.ResultJson != null, ct))
             {
-                var legacyFingerprints = new[] { 4, 3, 2, 1 }.Select(version =>
+                var legacyFingerprints = new[] { 5, 4, 3, 2, 1 }.Select(version =>
                     Fingerprint(job.Title, $"careerconnect-evidence-rules-v{version}", language,
                         CandidateAiEvidence.Retrieve(profile, job, version))).ToArray();
                 var previousId = await db.CandidateAiAnalyses.Where(item => item.UserId == userId && item.JobId == jobId

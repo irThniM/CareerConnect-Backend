@@ -63,6 +63,18 @@ internal static partial class DefenseDemoChecks
             && mobileReview.Findings.Length == 3 && mobileReview.Findings[2].Status == "needs_review"
             && mobileReview.SkillSources!.All(x => mobileReview.Sources.Any(src => src.Id == x.SourceId)),
             "Mobile review separates listed skills from evidence and splits requirements in a paragraph.");
+        var mobileFull = await new CandidateAiGenerator().GenerateAsync("Mobile", [
+            new("JOB1", "job", "Yêu cầu", "Sinh viên ngành Công nghệ thông tin, có dự án ứng dụng di động Flutter/Dart. Biết phát triển Android bằng Java/XML và tích hợp REST API. Có thể trình bày mã nguồn hoặc sản phẩm đã thực hiện."),
+            new("CV11", "cv", "Kinh nghiệm", "Java/XML"),
+            new("CV15", "cv", "Dự án", "Flutter/Dart"),
+            new("CV16", "cv", "Dự án", "Kết nối REST API"),
+            new("CV47", "cv", "Kinh nghiệm", "Android")
+        ], "Vietnamese", default);
+        Check(mobileFull.Skills!.Matched.Length == 6 &&
+            mobileFull.Findings.Select(x => x.Status).SequenceEqual(["partial", "matched", "needs_review"]) &&
+            mobileFull.Findings[0].ToReview!.Single().Contains("ngành học") &&
+            mobileFull.Findings[1].Recorded!.Length == 4 && mobileFull.Findings[1].ToReview!.Length == 0,
+            "Six technical skills in three requirements do not prove student status or a live presentation.");
         CheckLabeledPairs();
     }
 
