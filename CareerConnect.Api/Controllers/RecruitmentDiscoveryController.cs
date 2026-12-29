@@ -93,7 +93,7 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
         var ranked = new PriorityQueue<RankedCandidate, (bool Supported, double Score, double Tie, long ReverseId)>();
         await foreach (var item in eligible.AsAsyncEnumerable().WithCancellation(ct))
         {
-            var skills = SkillMatcher.Compare(required, SkillMatcher.Profile(item.Tags, item.Summary, item.Structured, item.Extracted));
+            var (skills, workSkills, projectSkills) = SkillMatcher.Preview(required, item.Tags, item.Summary, item.Structured, item.Extracted);
             var similarity = SkillMatcher.Similarity(item.Distance);
             var score = useLearnedRanking
                 ? CandidateRanker.Instance.Score(skills.Matched.Length, required.Length, titleTokens, item.ProfessionalTitle)
@@ -103,7 +103,7 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
 
             var relatedOnly = skills.IsRelatedOnly(similarity, LocalTextEmbedding.Instance.MinimumSimilarity);
             var priority = (!relatedOnly, score, useLearnedRanking ? 0d : -(item.Distance ?? 2), -item.Id);
-            ranked.Enqueue(new(item.Id, item.FullName, item.ProfessionalTitle, skills.Matched, skills.Missing,
+            ranked.Enqueue(new(item.Id, item.FullName, item.ProfessionalTitle, skills.Matched, skills.Missing, workSkills, projectSkills,
                 useLearnedRanking ? null : similarity, useLearnedRanking ? Math.Round(score, 3) : null, relatedOnly), priority);
             if (ranked.Count > 30) ranked.Dequeue();
         }
@@ -114,7 +114,8 @@ public sealed class RecruitmentDiscoveryController(AppDbContext db) : Controller
     }
 
     private sealed record RankedCandidate(long Id, string FullName, string? ProfessionalTitle,
-        string[] MatchingSkills, string[] MissingSkills, int? Similarity, double? RankScore, bool RelatedOnly);
+        string[] MatchingSkills, string[] MissingSkills, string[] WorkSkills, string[] ProjectSkills,
+        int? Similarity, double? RankScore, bool RelatedOnly);
 
     [Authorize(Policy = EmployerVerificationPolicy.Name)]
     [HttpGet("jobs/{jobId:long}/applications/{applicationId:long}/cv-link")]

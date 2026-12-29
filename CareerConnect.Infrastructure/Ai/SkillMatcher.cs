@@ -116,6 +116,17 @@ public static class SkillMatcher
     public static string[] Profile(IEnumerable<string> tags, string? summary, string? structured, string? extracted) =>
         Skills(CandidateAiEvidence.ProfileSkills(tags, summary, structured, extracted));
 
+    // Return only job-relevant labels by section, never snippets, contacts or file links.
+    public static (SkillComparison Skills, string[] WorkSkills, string[] ProjectSkills) Preview(
+        string[] required, IEnumerable<string> tags, string? summary, string? structured, string? extracted)
+    {
+        var sources = CandidateAiEvidence.ProfileSkills(tags, summary, structured, extracted);
+        var skills = Compare(required, Skills(sources));
+        string[] InSection(string section) => skills.Matched.Intersect(
+            Skills(sources.Where(item => item.Section == section)), StringComparer.OrdinalIgnoreCase).ToArray();
+        return (skills, InSection("Kinh nghiệm"), InSection("Dự án"));
+    }
+
     internal static string[] Skills(IEnumerable<AiEvidence> sources) =>
         sources.SelectMany(Names).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 

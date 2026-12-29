@@ -17,6 +17,20 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 
+if (args is ["--candidate-preview"])
+{
+    const string cv = """{"workExperiences":[{"description":"Used SQL and Docker. Private alice@example.com"}],"projects":[{"title":"JavaScript and React"}]}""";
+    var (skills, work, projects) = CareerConnect.Infrastructure.Ai.SkillMatcher.Preview(
+        ["SQL", "React", "Java", "Git"], ["Git"], null, cv, null);
+    Assert(work.SequenceEqual(["SQL"]) && projects.SequenceEqual(["React"]) &&
+        skills.Missing.SequenceEqual(["Java"]) && skills.Matched.SequenceEqual(["Git", "React", "SQL"]),
+        "Preview separates job skills by section, omits unrelated details and keeps the original skill comparison.");
+    var empty = CareerConnect.Infrastructure.Ai.SkillMatcher.Preview(["Java"], ["Java"], null, null, null);
+    Assert(empty.WorkSkills.Length == 0 && empty.ProjectSkills.Length == 0 && empty.Skills.Matched.Length == 1,
+        "A listed skill alone does not imply work or project experience.");
+    return;
+}
+
 if (args is ["--defense-demo"])
 {
     await DefenseDemoChecks.RunAsync();
